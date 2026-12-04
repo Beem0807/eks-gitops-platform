@@ -33,7 +33,36 @@ spec:
       source:
         repoURL: public.ecr.aws/karpenter
         chart: karpenter
-        targetRevision: 1.0.8
+        # 1.15.3, up from 1.0.8.
+        #
+        # Not currency for its own sake: Karpenter's compatibility matrix sets
+        # a FLOOR of 1.13 for Kubernetes 1.36. On 1.0.8 the EC2NodeClass
+        # reconciled subnets, security groups and the instance profile - every
+        # AWS-discovery path that does not depend on the cluster version - and
+        # then stalled with
+        #
+        #   AMIsReady: Unknown   reason: AwaitingReconciliation
+        #
+        # AMI resolution is the one version-dependent step: Karpenter builds an
+        # SSM path from the cluster's Kubernetes version, and a build predating
+        # 1.36 has no idea what to ask for. The NodePool then reports Degraded
+        # purely because its nodeClassRef never resolves.
+        #
+        # Verified before bumping: both CRs still validate against 1.15.3's v1
+        # schemas with no changes, every value key here still exists, and the
+        # render produces the same 13 objects with the resources, nodeSelector
+        # and toleration intact.
+        #
+        # UPGRADE HAZARD: 1.0.8's CRDs served v1 AND v1beta1; 1.15.3 serves only
+        # v1. If the live CRDs still list v1beta1 in status.storedVersions, the
+        # API server REJECTS the new CRD. Check before syncing:
+        #
+        #   kubectl get crd ec2nodeclasses.karpenter.k8s.aws \
+        #     -o jsonpath='{.status.storedVersions}'
+        #
+        # If it shows v1beta1, every object must be re-written at v1 and the
+        # field patched before the CRD will apply.
+        targetRevision: 1.15.3
         helm:
           releaseName: karpenter
           values: |

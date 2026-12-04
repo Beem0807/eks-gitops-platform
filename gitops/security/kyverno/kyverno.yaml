@@ -33,30 +33,48 @@ spec:
         helm:
           releaseName: kyverno
           values: |
-            # Chart 3.10.0 / Kyverno v1.20.0.
+            # Chart 3.10.0 / Kyverno v1.20.0, bumped from 3.2.7 (v1.12.6).
             #
-            # Bumped from 3.2.7 (v1.12.6). Two things that look like blockers are not:
+            # Two things that look like blockers are not: the new policies.kyverno.io
+            # (11 CRDs) and openreports.io (4) groups arrive as CustomResourceDefinition,
+            # which the security AppProject already whitelists and of which the chart
+            # creates no instances; and wgpolicyk8s.io PolicyReport/ClusterPolicyReport
+            # still ship, so policy-reporter's kyvernoPlugin keeps working.
             #
-            #   * The new policies.kyverno.io (11 CRDs) and openreports.io (4) groups
-            #     arrive as CustomResourceDefinition objects, which the security
-            #     AppProject already whitelists. It creates no instances of them.
-            #   * wgpolicyk8s.io PolicyReport/ClusterPolicyReport still ship, so
-            #     policy-reporter's kyvernoPlugin keeps reading the API it expects.
-            #     openreports.io is additive.
-            #
-            # What did change, and is handled below: admissionController.resources moved
-            # under .container, and cleanupJobs/policyReportsCleanup are gone entirely -
-            # Kyverno deleted the kubectl-based cleanup CronJobs. batch/CronJob drops
-            # from 4 objects to 0.
+            # What did change: admissionController.resources moved under .container, and
+            # cleanupJobs/policyReportsCleanup are gone - the kubectl cleanup CronJobs
+            # were deleted upstream, taking batch/CronJob from 4 objects to 0.
 
+            # ── Scheduling: set GLOBALLY, never per component ───────────────────────
+            #
+            # Every node carries app=core:NoSchedule or app=workload:NoSchedule, so a pod
+            # with no toleration is unschedulable - `0/3 nodes are available: 3 node(s)
+            # had untolerated taint(s)`.
+            #
+            # This was per-component and that is exactly how it broke. 3.10.0 added a
+            # pre-install hook, check-legacy-policies, which had no entry in the list and
+            # therefore no toleration. Three more hooks - pre-delete-remove-webhooks,
+            # pre-delete-scale-to-zero, post-upgrade-migrate-resources - would have hit
+            # the same wall on the next uninstall or upgrade.
+            #
+            # 15 templates fall back to global.tolerations: all four controllers, all
+            # four hooks, and the helm test pods. Setting it once covers every pod the
+            # chart has now and every one it adds later. Verified by rendering 3.10.0
+            # with ONLY these two globals: 13 pods, 13 with the toleration, 0 without.
             global:
               nodeSelector:
                 app: core
+              tolerations:
+                - key: app
+                  operator: Equal
+                  value: core
+                  effect: NoSchedule
 
+            # Resources only below. Tolerations and nodeSelector come from the globals.
             admissionController:
               replicas: 1
-              # 3.10.0 moved this under .container; a bare .resources is now ignored,
-              # silently giving the pod the chart defaults.
+              # 3.10.0 moved this under .container; a bare .resources is now silently
+              # ignored, leaving the pod on chart defaults.
               container:
                 resources:
                   requests:
@@ -65,11 +83,6 @@ spec:
                   limits:
                     cpu: 500m
                     memory: 512Mi
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
 
             backgroundController:
               resources:
@@ -79,11 +92,6 @@ spec:
                 limits:
                   cpu: 500m
                   memory: 256Mi
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
 
             cleanupController:
               resources:
@@ -93,11 +101,6 @@ spec:
                 limits:
                   cpu: 500m
                   memory: 256Mi
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
 
             reportsController:
               resources:
@@ -107,42 +110,18 @@ spec:
                 limits:
                   cpu: 500m
                   memory: 256Mi
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
 
-            # No image overrides anywhere in this file, deliberately.
+            # No image overrides anywhere, deliberately.
             #
             # The controllers were never overridden, which is why they ran while the
-            # cleanup jobs did not. On 3.2.7 they defaulted to ghcr.io; on this chart
-            # they default to reg.kyverno.io/kyverno/*:v1.20.0, with webhooksCleanup
-            # on ghcr.io/kyverno/readiness-checker:v1.20.0. Both need the same NAT
-            # egress the nodes already have.
+            # cleanup jobs did not. They default to reg.kyverno.io/kyverno/*:v1.20.0 on
+            # this chart (ghcr.io on 3.2.7), with webhooksCleanup on
+            # ghcr.io/kyverno/readiness-checker:v1.20.0.
             #
             # The seven CLEANUP images were the only ones pointed at public.ecr.aws,
-            # which has neither a `bitnami` namespace nor a `kyverno` one - verified,
-            # both return NAME_UNKNOWN - so all seven sat in ImagePullBackOff from the
-            # first deploy. Do not reintroduce that override: there is no Kyverno image
-            # on public ECR to point at.
-            #
-            # On this chart the question disappears anyway. The kubectl cleanup jobs
-            # are gone and webhooksCleanup runs Kyverno's own readiness-checker.
-            webhooksCleanup:
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
-
-            crds:
-              migration:
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
+            # which has neither a `bitnami` namespace nor a `kyverno` one - both return
+            # NAME_UNKNOWN - so all seven sat in ImagePullBackOff from the first deploy.
+            # Do not reintroduce that override; there is no Kyverno image on public ECR.
       destination:
         server: '{{.server}}'
         namespace: security

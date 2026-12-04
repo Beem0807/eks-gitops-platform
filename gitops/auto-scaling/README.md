@@ -5,7 +5,7 @@ The `gitops/auto-scaling/` directory deploys five ArgoCD apps that together hand
 | File | What it deploys | Sync wave | Namespace |
 |------|----------------|-----------|-----------|
 | `cluster-autoscaler/cluster-autoscaler.yaml` | Cluster Autoscaler v1.33.0 - scales the core managed node group | 1 | `kube-system` |
-| `karpenter/karpenter.yaml` | Karpenter v1.0.8 controller - provisions workload nodes on demand | 3 | `karpenter` |
+| `karpenter/karpenter.yaml` | Karpenter v1.15.3 controller - provisions workload nodes on demand | 3 | `karpenter` |
 | `karpenter/karpenter-nodepools.yaml` | `EC2NodeClass` + `NodePool` for workload nodes | 4 | `karpenter` |
 | `metrics-server/metrics-server.yaml` | metrics-server v3.12.2 - CPU/memory metrics API required by HPA | — | `kube-system` |
 | `keda/keda.yaml` | KEDA v2.21.0 - event-driven scaling, including scale-to-zero | 11 | `keda` |
@@ -86,7 +86,8 @@ Provisions **workload nodes** on demand when pods with `nodeSelector: {app: work
 
 | Setting | Value |
 |---------|-------|
-| Chart | `karpenter` v1.0.8 (from `public.ecr.aws/karpenter`) |
+| Chart | `karpenter` v1.15.3 (from `public.ecr.aws/karpenter`) |
+| Kubernetes floor | Karpenter's compatibility matrix requires **≥1.13 for Kubernetes 1.36**. This pin must move with the EKS version — 1.0.8 against 1.36 left `AMIsReady: Unknown` forever |
 | Interruption queue | `<cluster-name>-karpenter-interruption` (SQS) |
 | Pod Identity | Configured by Terraform, not IRSA |
 
@@ -299,6 +300,8 @@ kubectl describe hpa simple-time-service -n simple-time-service
 
 | Symptom | Fix |
 |---------|-----|
+| `EC2NodeClass` stuck at `AMIsReady: Unknown`, reason `AwaitingReconciliation`, while Subnets/SecurityGroups/InstanceProfile are all `True` | Karpenter is below the floor for the cluster's Kubernetes version. The three AWS-discovery conditions do not depend on it; AMI resolution does, because the SSM path is built from the cluster version. Check the compatibility matrix against `kubectl version` |
+| `NodePool` Degraded with `nodePool not ready` / `no nodepools found` in the provisioner logs | Downstream of the above — the `nodeClassRef` never resolves. Fix the EC2NodeClass, not the NodePool |
 | KEDA scaler reports an AWS auth error | The Pod Identity association in `terraform/keda.tf` names the `keda-operator` ServiceAccount. If `serviceAccount.name` was overridden in the Helm values, the association points at a ServiceAccount that does not exist and no credentials are injected - with no error at apply time. |
 | A second ingestion Job starts while one is already running | `scaleOnInFlight` is defaulting to `true`. Set it to `"false"` on the trigger. |
 | `namespace kube-node-lease is not permitted in project 'platform'` on Karpenter sync | Karpenter creates a `RoleBinding` in the `kube-node-lease` namespace so it can delete node `Lease` objects when it terminates nodes. The `platform` AppProject must include `kube-node-lease` as a destination (`gitops/argocd/projects/platform-project.yaml`). |

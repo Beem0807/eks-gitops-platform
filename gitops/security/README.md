@@ -38,7 +38,7 @@ Installs the admission controller, background controller, cleanup controller, an
 | Chart | `kyverno` v3.10.0 (Kyverno v1.20.0) from `https://kyverno.github.io/kyverno` |
 | Admission controller replicas | 1 |
 | Namespace | `security` |
-| Node affinity | `app=core` (via `global.nodeSelector`) |
+| Scheduling | `app=core` via **`global.nodeSelector` and `global.tolerations`** — set globally, never per component. 15 templates fall back to the globals, including the four hooks. Per-component tolerations are how the 3.10.0 bump broke: the new `check-legacy-policies` pre-install hook had no entry and was unschedulable |
 | Images | **No overrides.** Chart defaults: `reg.kyverno.io/kyverno/*:v1.20.0` for the four controllers, `ghcr.io/kyverno/readiness-checker:v1.20.0` for webhook cleanup. Public ECR has neither a `kyverno` nor a `bitnami` namespace, so there is nothing there to point at |
 
 ### Why there are no image overrides
