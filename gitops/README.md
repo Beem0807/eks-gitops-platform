@@ -216,7 +216,7 @@ Any push to `main` affecting `gitops/` or `charts/` is automatically applied wit
 | aws-ebs-csi-driver | kube-system | platform | 1 | EBS volumes + `gp3` default StorageClass |
 | reloader | reloader | platform | 1 | Stakater Reloader (watches Secrets/ConfigMaps) |
 | cluster-autoscaler | kube-system | platform | 1 | Scales managed node group on pending pods |
-| aws-load-balancer-controller | kube-system | platform | 2 | ALB Ingress controller (webhook cert propagates before wave 6 Ingresses) |
+| aws-load-balancer-controller | kube-system | platform | 2 | ALB Ingress controller (webhook cert propagates before wave 6 Ingresses). Its Service mutating webhook is **disabled** - see [networking/README.md](networking/README.md) |
 | external-dns | external-dns | platform | 2 | Route53 DNS records from Ingress/Service |
 | karpenter | karpenter | platform | 3 | Karpenter controller (workload node provisioner) |
 | velero | velero | platform | 3 | Cluster backup and restore to S3 + EBS snapshots |

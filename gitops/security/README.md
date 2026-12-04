@@ -4,7 +4,7 @@ The `gitops/security/` directory deploys the Kyverno admission controller, Clust
 
 | File | What it deploys | Sync wave |
 |------|----------------|-----------|
-| `kyverno/kyverno.yaml` | Kyverno admission controller v3.2.7 | 3 |
+| `kyverno/kyverno.yaml` | Kyverno admission controller v3.10.0 | 3 |
 | `kyverno/kyverno-policies.yaml` | Four `ClusterPolicy` rules (Audit mode) | 5 |
 | `kyverno/policy-reporter.yaml` | Policy Reporter UI v2.24.1 + Kyverno plugin | 6 |
 
@@ -35,11 +35,47 @@ Installs the admission controller, background controller, cleanup controller, an
 
 | Setting | Value |
 |---------|-------|
-| Chart | `kyverno` v3.2.7 from `https://kyverno.github.io/kyverno` |
+| Chart | `kyverno` v3.10.0 (Kyverno v1.20.0) from `https://kyverno.github.io/kyverno` |
 | Admission controller replicas | 1 |
 | Namespace | `security` |
 | Node affinity | `app=core` (via `global.nodeSelector`) |
-| Images | `public.ecr.aws` registry (VPC-accessible) |
+| Images | **No overrides.** Chart defaults: `reg.kyverno.io/kyverno/*:v1.20.0` for the four controllers, `ghcr.io/kyverno/readiness-checker:v1.20.0` for webhook cleanup. Public ECR has neither a `kyverno` nor a `bitnami` namespace, so there is nothing there to point at |
+
+### Why there are no image overrides
+
+Chart 3.2.7 defaulted all seven cleanup jobs to `bitnami/kubectl:1.28.5`. This
+repo set `image.registry: public.ecr.aws` on them, which asked for
+`public.ecr.aws/bitnami/kubectl:1.28.5` — a path that does not exist, because
+public ECR has no `bitnami` namespace. Every cleanup job therefore sat in
+`ImagePullBackOff` from the first deploy, while the controllers ran fine: they
+were never overridden and pulled the chart default.
+
+Chart 3.10.0 removes those jobs entirely. `cleanupJobs` and
+`policyReportsCleanup` are gone from the values, `batch/CronJob` drops from four
+objects to zero, and `webhooksCleanup` now runs Kyverno's own
+`readiness-checker` rather than kubectl. So the override is not replaced — it is
+deleted.
+
+Do not reintroduce a `public.ecr.aws` registry override here. That registry has
+no `kyverno` namespace either (both `kyverno/kyverno` and `bitnami/kubectl`
+return `NAME_UNKNOWN`), so there is no image on it to point at. The chart
+defaults — `reg.kyverno.io` and `ghcr.io` — need the same NAT egress the nodes
+already use.
+
+### What the 3.2.7 → 3.10.0 bump touched
+
+Kyverno v1.12.6 → v1.20.0. Four value paths changed and two apparent blockers
+turned out not to be:
+
+| | |
+|---|---|
+| `admissionController.resources` | moved under `.container.resources`. A bare `.resources` is now **silently ignored**, leaving chart defaults |
+| `cleanupJobs.*`, `policyReportsCleanup` | removed from the chart |
+| New `policies.kyverno.io` (11 CRDs) and `openreports.io` (4) groups | arrive as `CustomResourceDefinition`, which the security AppProject already whitelists. The chart creates no instances |
+| `wgpolicyk8s.io` PolicyReport/ClusterPolicyReport | **still shipped**, so policy-reporter's `kyvernoPlugin` keeps reading the API it expects. `openreports.io` is additive |
+
+The five `ClusterPolicy` definitions in `kyverno-policies.yaml` use
+`kyverno.io/v1`, which is unchanged.
 
 ### Components
 

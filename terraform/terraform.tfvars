@@ -4,16 +4,16 @@ vpc_name = "eks-vpc"
 
 cluster_name = "simple-eks"
 
-vpc_cidr = "10.0.0.0/24"
+vpc_cidr = "10.0.0.0/16"
 
 public_subnets = [
-  "10.0.0.0/26",
-  "10.0.0.64/26"
+  "10.0.0.0/20",
+  "10.0.16.0/20"
 ]
 
 private_subnets = [
-  "10.0.0.128/26",
-  "10.0.0.192/26"
+  "10.0.32.0/20",
+  "10.0.48.0/20"
 ]
 
 instance_type = "m6a.large"

@@ -29,26 +29,42 @@ spec:
       source:
         repoURL: https://kyverno.github.io/kyverno
         chart: kyverno
-        targetRevision: 3.2.7
+        targetRevision: 3.10.0
         helm:
           releaseName: kyverno
           values: |
-            # nodeSelector falls back to global.nodeSelector for all controllers,
-            # all cleanupJobs, and the policyReportsCleanup hook job.
-            # tolerations have no global fallback - must be set per component.
+            # Chart 3.10.0 / Kyverno v1.20.0.
+            #
+            # Bumped from 3.2.7 (v1.12.6). Two things that look like blockers are not:
+            #
+            #   * The new policies.kyverno.io (11 CRDs) and openreports.io (4) groups
+            #     arrive as CustomResourceDefinition objects, which the security
+            #     AppProject already whitelists. It creates no instances of them.
+            #   * wgpolicyk8s.io PolicyReport/ClusterPolicyReport still ship, so
+            #     policy-reporter's kyvernoPlugin keeps reading the API it expects.
+            #     openreports.io is additive.
+            #
+            # What did change, and is handled below: admissionController.resources moved
+            # under .container, and cleanupJobs/policyReportsCleanup are gone entirely -
+            # Kyverno deleted the kubectl-based cleanup CronJobs. batch/CronJob drops
+            # from 4 objects to 0.
+
             global:
               nodeSelector:
                 app: core
 
             admissionController:
               replicas: 1
-              resources:
-                requests:
-                  cpu: 100m
-                  memory: 128Mi
-                limits:
-                  cpu: 500m
-                  memory: 512Mi
+              # 3.10.0 moved this under .container; a bare .resources is now ignored,
+              # silently giving the pod the chart defaults.
+              container:
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 256Mi
+                  limits:
+                    cpu: 500m
+                    memory: 512Mi
               tolerations:
                 - key: app
                   operator: Equal
@@ -59,10 +75,10 @@ spec:
               resources:
                 requests:
                   cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 200m
                   memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
               tolerations:
                 - key: app
                   operator: Equal
@@ -73,10 +89,10 @@ spec:
               resources:
                 requests:
                   cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 200m
                   memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
               tolerations:
                 - key: app
                   operator: Equal
@@ -87,70 +103,33 @@ spec:
               resources:
                 requests:
                   cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 200m
                   memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
               tolerations:
                 - key: app
                   operator: Equal
                   value: core
                   effect: NoSchedule
 
-            cleanupJobs:
-              admissionReports:
-                image:
-                  registry: public.ecr.aws
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
-              clusterAdmissionReports:
-                image:
-                  registry: public.ecr.aws
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
-              updateRequests:
-                image:
-                  registry: public.ecr.aws
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
-              ephemeralReports:
-                image:
-                  registry: public.ecr.aws
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
-              clusterEphemeralReports:
-                image:
-                  registry: public.ecr.aws
-                tolerations:
-                  - key: app
-                    operator: Equal
-                    value: core
-                    effect: NoSchedule
-
-            policyReportsCleanup:
-              image:
-                registry: public.ecr.aws
-              tolerations:
-                - key: app
-                  operator: Equal
-                  value: core
-                  effect: NoSchedule
-
+            # No image overrides anywhere in this file, deliberately.
+            #
+            # The controllers were never overridden, which is why they ran while the
+            # cleanup jobs did not. On 3.2.7 they defaulted to ghcr.io; on this chart
+            # they default to reg.kyverno.io/kyverno/*:v1.20.0, with webhooksCleanup
+            # on ghcr.io/kyverno/readiness-checker:v1.20.0. Both need the same NAT
+            # egress the nodes already have.
+            #
+            # The seven CLEANUP images were the only ones pointed at public.ecr.aws,
+            # which has neither a `bitnami` namespace nor a `kyverno` one - verified,
+            # both return NAME_UNKNOWN - so all seven sat in ImagePullBackOff from the
+            # first deploy. Do not reintroduce that override: there is no Kyverno image
+            # on public ECR to point at.
+            #
+            # On this chart the question disappears anyway. The kubectl cleanup jobs
+            # are gone and webhooksCleanup runs Kyverno's own readiness-checker.
             webhooksCleanup:
-              image:
-                registry: public.ecr.aws
               tolerations:
                 - key: app
                   operator: Equal

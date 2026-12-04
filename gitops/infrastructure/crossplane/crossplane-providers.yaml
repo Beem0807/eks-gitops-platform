@@ -74,10 +74,20 @@ spec:
                               resources:
                                 requests:
                                   cpu: 50m
-                                  memory: 128Mi
+                                  memory: 256Mi
                                 limits:
                                   cpu: 250m
-                                  memory: 512Mi
+                                  # 512Mi OOMKilled this pod repeatedly on a
+                                  # first bring-up. It is the SHARED family
+                                  # provider - every service provider resolves
+                                  # its ProviderConfig through it - so while it
+                                  # crash-loops no Repository or Bucket is ever
+                                  # reconciled. Matched to the 1Gi the service
+                                  # providers below already get; 512Mi was
+                                  # incidental, since these
+                                  # DeploymentRuntimeConfigs exist to pin
+                                  # ServiceAccount names, not to size pods.
+                                  memory: 1Gi
 
               - apiVersion: pkg.crossplane.io/v1beta1
                 kind: DeploymentRuntimeConfig

@@ -313,7 +313,11 @@ Multiple Ingress resources in the same group share a single ALB. The `platform-o
 
 **Sync wave consideration:**
 
-The ALB Controller is deployed at sync wave 2. ALB Ingress resources are at wave 6 or later. This gap exists because the ALB Controller's admission webhook requires a self-signed CA cert to be propagated to the API server before any Ingress can be admitted. Applying Ingresses in the same wave as the controller causes admission failures that ArgoCD retries, but the gap eliminates the failure entirely.
+The ALB Controller is deployed at sync wave 2. ALB Ingress resources are at wave 6 or later. This gap exists because the ALB Controller's admission webhook requires a self-signed CA cert to be propagated to the API server before any Ingress can be admitted. Applying Ingresses in the same wave as the controller causes admission failures that ArgoCD retries, but the gap eliminates the failure entirely **for Ingresses**.
+
+It did not cover Services. The chart also installs `mservice.elbv2.k8s.aws`, a mutating webhook on **every Service in the cluster** with `failurePolicy: Fail`, whose only job is to set `loadBalancerClass` on new `type: LoadBalancer` Services. Services appear from wave 3 — one wave after the controller — so an unverifiable webhook cert blocked Velero and Karpenter from syncing, with an error naming the load balancer controller and nothing else.
+
+That webhook is now disabled (`enableServiceMutatorWebhook: false`). This platform has no `type: LoadBalancer` Services at all, so it mutated nothing while gating everything. It was disabled rather than narrowed with an `objectSelector` because admission webhooks select on labels and namespaces, never on a field like `spec.type` — so "only LoadBalancer Services" is not expressible, and a label-based selector would mean labelling each Service, which is the same work as setting `loadBalancerClass` on it directly.
 
 ---
 

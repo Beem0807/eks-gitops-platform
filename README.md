@@ -573,7 +573,7 @@ Screenshots captured from a live deployment.
         │   ├── main.tf
         │   ├── variables.tf
         │   └── outputs.tf
-        └── eks/                                # EKS 1.34 - managed node group (tainted app=core:NoSchedule)
+        └── eks/                                # EKS 1.36 - managed node group (tainted app=core:NoSchedule)
             ├── main.tf
             ├── variables.tf
             └── outputs.tf

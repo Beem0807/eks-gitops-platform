@@ -96,7 +96,7 @@ Protects the GitOps repo from broken YAML, invalid manifests, and broken Helm te
 | Step | What it checks |
 |------|----------------|
 | `helm lint` | Chart structure and values for all three charts (`simple-time-service`, `namespaces`, `raw`) |
-| `helm template \| kubeconform` | Rendered manifests from `simple-time-service` and `namespaces` are valid Kubernetes resources against the 1.34 schema |
+| `helm template \| kubeconform` | Rendered manifests from `simple-time-service` and `namespaces` are valid Kubernetes resources against the 1.36 schema |
 
 `charts/raw` is only linted, not templated - it is a passthrough chart that requires caller-supplied `Values.resources` to produce output.
 
@@ -104,7 +104,7 @@ Protects the GitOps repo from broken YAML, invalid manifests, and broken Helm te
 
 | Step | What it checks |
 |------|----------------|
-| `kubeconform` on `k8s/` | Strict schema validation against Kubernetes 1.34 |
+| `kubeconform` on `k8s/` | Strict schema validation against Kubernetes 1.36 |
 | `kubeconform` on `gitops/` and `optional/` | Schema validation with `--ignore-missing-schemas` - standard K8s resources are validated; ArgoCD and Prometheus CRDs are skipped |
 | ApplicationSet Go template options | Every `kind: ApplicationSet` file must have `goTemplate: true` and `goTemplateOptions: ["missingkey=error"]` |
 | Optional manifests stay optional | Fails if any manifest under `gitops/` references the `mlops-platform` repo, and if `optional/mlops/mlops-platform.yaml` is missing |

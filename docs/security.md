@@ -261,7 +261,7 @@ limits:
 
 ### Admission control - Kyverno
 
-Kyverno (chart `3.2.7`) runs as an admission controller. Four `ClusterPolicy` rules evaluate every pod admission:
+Kyverno (chart `3.10.0`, Kyverno `v1.20.0`) runs as an admission controller. Four `ClusterPolicy` rules evaluate every pod admission:
 
 | Policy | What it checks | Mode |
 |--------|---------------|------|
@@ -314,7 +314,7 @@ The `workloads` project has an empty `clusterResourceWhitelist` - application de
 | Container vulnerability scan | Trivy (`aquasecurity/trivy-action@v0.36.0`) | Scans image for CRITICAL and HIGH CVEs; ignores unfixed; blocks merge on findings; uploads SARIF to GitHub Security tab |
 | IaC security scan | Checkov | Scans Terraform for misconfigurations; uploads SARIF to GitHub Security tab; all skips documented with rationale |
 | Workflow linting | actionlint | Validates all GitHub Actions workflow files for syntax and expression errors |
-| Kubernetes manifest validation | kubeconform | Validates rendered Helm charts and raw manifests against Kubernetes 1.34 schema |
+| Kubernetes manifest validation | kubeconform | Validates rendered Helm charts and raw manifests against Kubernetes 1.36 schema |
 | YAML linting | yamllint | Enforces consistent YAML style across `gitops/`, `k8s/`, `charts/` |
 | CODEOWNERS | `.github/CODEOWNERS` | All paths owned by `@Beem0807`; changes to any directory require review |
 | Branch protection | `.github/branch-protection.md` | All CI checks must pass; direct pushes to `main` blocked |

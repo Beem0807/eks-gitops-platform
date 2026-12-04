@@ -228,89 +228,34 @@ kubectl get autoscalingrunnerset -n arc-runners
 
 ---
 
-## 4. Enable the MLOps platform
+## 4. Hand over to the MLOps repository
 
-Opt-in by location — the root app never reads `optional/`, so these are applied
-by hand and are **not** self-healing:
+Everything past this point belongs to the MLOps platform, which lives in its
+own repository and is deployed from there. The platform's job ends with:
+
+- the two Secrets Manager entries (step 3)
+- `mlops-pipeline` and `mlops-serving` IAM roles, surfaced as annotations on
+  the ArgoCD cluster Secret
+- `charts/raw` and `charts/namespaces`, which the MLOps ApplicationSets
+  reference as a published interface
+- KEDA, Crossplane and the observability stack as shared capabilities
+
+Enabling it is two `kubectl apply`s here:
 
 ```bash
 kubectl apply -f optional/mlops/mlops-project.yaml
 kubectl apply -f optional/mlops/mlops-platform.yaml
-kubectl get application mlops-platform -n argocd -w
 ```
 
-See [optional/mlops/README.md](../optional/mlops/README.md).
+**Do not run those yet.** The MLOps repository must be pushed first — the
+app-of-apps tracks `targetRevision: main`, so applying before the manifests
+exist syncs an empty path. The order, the Crossplane wait, the image build,
+the dataset seed, promotion and the expected failures are all in:
 
----
+> **`mlops-platform/docs/deployment.md`**
 
-## 5. Set up the MLOps repository
-
-```bash
-cd ../mlops-platform
-
-# The OIDC role already exists in the account (created alongside the portfolio
-# website), so this is just pointing CI at it.
-gh variable set AWS_ROLE_ARN --body 'arn:aws:iam::<account>:role/<ci-role>'
-# AWS_REGION is optional - both workflows default to ap-south-1.
-```
-
-### Seed the dataset
-
-The raw dataset is not in Git. The committed `.dvc` pointer records where it
-came from and what it must hash to; the bytes have to reach the DVC remote once
-per version:
-
-Two steps, and two different buckets:
-
-```bash
-# 1. the raw CSV goes to the SOURCE bucket, at an exact key.
-#    nabeem-releases is the bucket; release.nabeem.com is the CloudFront
-#    domain in front of it. They are not the same name.
-aws s3 cp creditcard.csv s3://nabeem-releases/datasets/creditcard/v1/creditcard.csv
-curl -sI https://release.nabeem.com/datasets/creditcard/v1/creditcard.csv | head -3
-
-# 2. seed the DVC remote from it
-./scripts/seed-dataset.sh
-```
-
-Until step 2 runs, pipeline steps fail at `preprocessing.fetch` with a message
-naming the missing object. Note that a plain `aws s3 cp` into the **DVC
-remote** does **not** work — that one is content-addressed, so the key is
-derived from the file's hash rather than its name. See
-[data/raw/README.md](https://github.com/Beem0807/mlops-platform/blob/main/applications/fraud-detection/data/raw/README.md).
-
-### Build the images
-
-Nothing serves until the three images exist and the manifests are pinned to
-their digests:
-
-```bash
-gh workflow run build-images.yml
-```
-
-`train.yml` checks that the pipeline image is digest-pinned and fails with a
-message saying to run the build first, rather than submitting a pipeline that
-cannot pull.
-
----
-
-## 6. Exercise the loop
-
-```bash
-# Upload a batch: EventBridge -> SQS -> KEDA -> Job -> commit -> CI -> pipeline
-./scripts/drift-fixture.py --mode amount --out /tmp/batch-002.csv
-aws s3 cp /tmp/batch-002.csv s3://fraud-detection-datasets/raw/batch-002.csv
-
-# Watch each hop
-kubectl get jobs -n mlops-system -w                    # KEDA created a Job
-kubectl logs -n mlops-system -l app.kubernetes.io/name=fraud-detection-ingestion
-git -C . pull && git log --oneline -3                  # the worker's commit
-gh run list --workflow=train.yml                       # CI submitted a run
-```
-
-Then promote a model — two lines in two files, reviewed. That step is
-deliberately manual; see
-[model-promotion.md](https://github.com/Beem0807/mlops-platform/blob/main/docs/model-promotion.md).
+See also [optional/mlops/README.md](../optional/mlops/README.md) for what an
+EKS-only cluster does and does not get.
 
 ---
 

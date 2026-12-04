@@ -70,6 +70,7 @@ Watches `Ingress` resources with `ingressClassName: alb` and provisions an Appli
 | Setting | Value |
 |---------|-------|
 | Chart | `aws-load-balancer-controller` v1.8.1 (from `https://aws.github.io/eks-charts`) |
+| Service mutating webhook | **disabled.** It intercepted every Service in the cluster with `failurePolicy: Fail` to set `loadBalancerClass` on `type: LoadBalancer` Services — of which this platform has none, since traffic arrives over ALB via Ingress. A future LoadBalancer Service must set `loadBalancerClass: service.k8s.aws/nlb` explicitly |
 | Cluster name | `simple-eks` |
 | VPC ID | injected from ArgoCD cluster secret annotation `vpc-id` |
 | Region | injected from ArgoCD cluster secret label `region` |
@@ -137,7 +138,8 @@ aws route53 list-resource-record-sets \
 | Symptom | Fix |
 |---------|-----|
 | DNS resolves but certificate error | The ACM certificate must cover the hostname (wildcard `*.platform.<domain>` recommended). Check ALB listener certificate in the AWS console. |
-| Webhook error: `x509: certificate signed by unknown authority` | LBC webhook cert not yet propagated. Prevented by the wave gap (LBC at wave 2, Ingresses at wave 6+), but can still occur if ArgoCD is force-synced out of order. Wait for LBC pods to be fully ready before re-syncing. |
+| Webhook error: `x509: certificate signed by unknown authority` on an **Ingress** | LBC webhook cert not yet propagated. Mitigated by the wave gap (LBC at wave 2, Ingresses at wave 6+), but can still occur if ArgoCD is force-synced out of order. Wait for LBC pods to be fully ready before re-syncing. |
+| The same error on a **Service**, blocking unrelated apps (Velero, Karpenter) | Should no longer happen: the Service mutating webhook is disabled (`enableServiceMutatorWebhook: false`). If it recurs, the flag has been removed or the chart changed — see the reasoning in the values block. The wave gap never protected Services, which appear from wave 3, one wave after this controller. |
 
 For operational incidents see the runbooks:
 

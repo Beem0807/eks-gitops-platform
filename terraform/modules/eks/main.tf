@@ -9,7 +9,7 @@ module "eks" {
   enable_irsa = true
 
   name               = var.cluster_name
-  kubernetes_version = "1.34"
+  kubernetes_version = "1.36"
 
   create_cloudwatch_log_group            = true
   cloudwatch_log_group_retention_in_days = 90

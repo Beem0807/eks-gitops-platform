@@ -49,7 +49,7 @@ jobs:
           {
             helm template charts/simple-time-service
             helm template charts/namespaces
-          } | kubeconform -summary -strict -kubernetes-version 1.34.0 - \
+          } | kubeconform -summary -strict -kubernetes-version 1.36.0 - \
             2>&1 | tee "$GITHUB_WORKSPACE/helm-kubeconform-report.txt"
 
       - name: Post results as PR comment
@@ -109,7 +109,7 @@ jobs:
         id: kube_k8s
         run: |
           set -o pipefail
-          kubeconform -summary -strict -kubernetes-version 1.34.0 k8s/ \
+          kubeconform -summary -strict -kubernetes-version 1.36.0 k8s/ \
             2>&1 | tee "$GITHUB_WORKSPACE/kubeconform-k8s-report.txt"
 
       - name: kubeconform (gitops/ and optional/)
@@ -120,7 +120,7 @@ jobs:
             -summary \
             -strict \
             -ignore-missing-schemas \
-            -kubernetes-version 1.34.0 \
+            -kubernetes-version 1.36.0 \
             gitops/ optional/ \
             2>&1 | tee "$GITHUB_WORKSPACE/kubeconform-gitops-report.txt"
 

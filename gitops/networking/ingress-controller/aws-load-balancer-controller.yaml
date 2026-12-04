@@ -56,6 +56,44 @@ spec:
                 operator: Equal
                 value: core
                 effect: NoSchedule
+
+            # ── The Service mutating webhook is OFF ──────────────────────────
+            #
+            # `mservice.elbv2.k8s.aws` intercepts EVERY Service in the cluster,
+            # at any sync wave, with failurePolicy: Fail. Its only job is to set
+            # loadBalancerClass on new `type: LoadBalancer` Services so this
+            # controller claims them instead of the legacy in-tree one.
+            #
+            # Nothing here is a LoadBalancer Service. Traffic arrives over ALB
+            # via Ingress, which uses the separate vingress/mingress webhooks.
+            # So the webhook mutates nothing and gates everything: while its
+            # serving certificate is unverifiable, NO Service can be created
+            # anywhere, and Velero (wave 3), Karpenter (wave 3) and anything
+            # else shipping a Service fail to sync with
+            #
+            #   x509: certificate signed by unknown authority
+            #       ... "aws-load-balancer-controller-ca"
+            #
+            # The wave gap documented in gitops/networking/README.md protects
+            # INGRESSES (wave 6+) from the cert race. It does not help here:
+            # Services appear from wave 3, one wave after this controller.
+            #
+            # Why disabled rather than scoped with an objectSelector: admission
+            # webhooks select on labels and namespaces, never on a field like
+            # `spec.type`. "Only mutate LoadBalancer Services" is therefore not
+            # expressible - an objectSelector would require labelling each
+            # Service you want mutated, which is the same work as setting
+            # loadBalancerClass on it directly, while leaving a webhook in the
+            # admission path for every Service in the cluster.
+            #
+            # The cost: a future `type: LoadBalancer` Service must declare
+            #
+            #   spec:
+            #     loadBalancerClass: service.k8s.aws/nlb
+            #
+            # to be managed by this controller. One explicit, reviewable line
+            # instead of an implicit cluster-wide mutation.
+            enableServiceMutatorWebhook: false
       destination:
         server: '{{.server}}'
         namespace: kube-system

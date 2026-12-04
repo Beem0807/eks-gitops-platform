@@ -17,11 +17,11 @@ This directory provisions the AWS infrastructure: a VPC and an EKS cluster. The 
 
 | Resource | Details |
 |----------|---------|
-| VPC | CIDR `10.0.0.0/24`, spread across 2 Availability Zones |
-| Public subnets | 2 subnets (`10.0.0.0/26`, `10.0.0.64/26`) - tagged for external load balancers |
-| Private subnets | 2 subnets (`10.0.0.128/26`, `10.0.0.192/26`) - tagged for internal load balancers |
+| VPC | CIDR `10.0.0.0/16`, spread across 2 Availability Zones |
+| Public subnets | 2 subnets (`10.0.0.0/20`, `10.0.16.0/20`) - tagged for external load balancers |
+| Private subnets | 2 subnets (`10.0.32.0/20`, `10.0.48.0/20`) - tagged for internal load balancers. **Sized for pod IPs, not node count** - see below |
 | NAT Gateway | Single NAT gateway so private-subnet nodes can reach the internet |
-| EKS cluster | Kubernetes 1.34, API endpoint publicly accessible (restrict `public_access_cidrs` in production) |
+| EKS cluster | Kubernetes 1.36, API endpoint publicly accessible (restrict `public_access_cidrs` in production) |
 | Managed node group | `node_desired_size` × `m6a.large` on-demand nodes on private subnets, labeled `app=core`, tainted `app=core:NoSchedule` |
 | Node security group | NLB NodePort rule optional (`enable_nlb_nodeport_rule`); Karpenter discovery tag when `enable_karpenter_discovery_tags=true` |
 | EKS add-ons | `coredns`, `kube-proxy`, `vpc-cni`, `eks-pod-identity-agent` managed by the EKS module |
@@ -44,6 +44,37 @@ This directory provisions the AWS infrastructure: a VPC and an EKS cluster. The 
 | Secrets Manager | `argocd-admin`, `grafana-admin`, `alertmanager-webhook`, `arc-github-app`, `mlops-ingestion-github-app` secrets provisioned by Terraform. All with `recovery_window_in_days = 0`, so a destroy frees the name immediately instead of reserving it for 30 days and breaking the next bootstrap |
 
 Modules used: [`terraform-aws-modules/eks/aws`](https://registry.terraform.io/modules/terraform-aws-modules/eks/aws/latest), [`terraform-aws-modules/vpc/aws`](https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/latest), and [`terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts`](https://registry.terraform.io/modules/terraform-aws-modules/iam/aws/latest).
+
+---
+
+## VPC sizing and the pod IP budget
+
+The VPC CNI gives **every pod a real VPC address**, so the subnet pool - not
+the node count - is usually what runs out first.
+
+| Ceiling | Value here |
+|---------|-----------|
+| Pods per node (`m6a.large`) | `3 ENIs x (10 - 1) + 2` = **29** |
+| Usable addresses per `/20` subnet | **4,091** |
+
+A `/24` VPC split into `/26` subnets leaves 59 usable addresses per subnet,
+which the platform's own control plane exhausts before any workload lands.
+Pods are then **scheduled** and fail afterwards at sandbox creation:
+
+```
+plugin type="aws-cni" name="aws-cni" failed (add): add cmd:
+failed to assign an IP address to container
+```
+
+Karpenter does not help - the pod is already assigned to a node. The immediate
+remedy is more nodes; the durable one is the subnet sizing above.
+
+**Changing `vpc_cidr` or the subnet lists replaces the VPC**, destroying
+everything inside it. On a running cluster, scale the node group out and treat
+the resize as a rebuild.
+
+Budget before adding components: the platform control plane is several dozen
+pods, and the optional MLOps stack adds roughly another dozen.
 
 ---
 
