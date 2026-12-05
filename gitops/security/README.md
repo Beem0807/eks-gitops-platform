@@ -147,7 +147,7 @@ Behaviour was preserved deliberately:
 | | |
 |---|---|
 | `validationActions: [Audit]` | matches the old `validationFailureAction: Audit`. These **report, they do not block** — and never did |
-| `autogen.podControllers.enabled` | the old `ClusterPolicy` auto-generated rules for Deployments, StatefulSets and the rest from a Pod rule. Without this the policies would only see bare Pods |
+| `autogen.podControllers.controllers` | the old `ClusterPolicy` auto-generated rules for Deployments, StatefulSets and the rest from a Pod rule. Without this the policies would only see bare Pods. Takes **lowercase plurals** — `daemonsets`, `deployments`, `jobs`, `statefulsets`, `cronjobs` — matching the legacy default. Note `enabled` belongs to `autogen.validatingAdmissionPolicy`, not here; putting it under `podControllers` fails server-side apply with `field not declared in schema` |
 | Kyverno's pattern syntax → CEL | `object` is the admission object |
 
 The AppProject needed `policies.kyverno.io/ValidatingPolicy` adding to its

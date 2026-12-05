@@ -70,7 +70,15 @@ spec:
                     - Audit
                   autogen:
                     podControllers:
-                      enabled: true
+                      # Lowercase plurals, matching the legacy ClusterPolicy
+                      # autogen default. NOT `enabled: true` - that field
+                      # belongs to autogen.validatingAdmissionPolicy.
+                      controllers:
+                        - daemonsets
+                        - deployments
+                        - jobs
+                        - statefulsets
+                        - cronjobs
                   matchConstraints:
                     resourceRules:
                       - apiGroups: [""]
@@ -97,7 +105,15 @@ spec:
                     - Audit
                   autogen:
                     podControllers:
-                      enabled: true
+                      # Lowercase plurals, matching the legacy ClusterPolicy
+                      # autogen default. NOT `enabled: true` - that field
+                      # belongs to autogen.validatingAdmissionPolicy.
+                      controllers:
+                        - daemonsets
+                        - deployments
+                        - jobs
+                        - statefulsets
+                        - cronjobs
                   matchConstraints:
                     resourceRules:
                       - apiGroups: [""]
@@ -124,7 +140,15 @@ spec:
                     - Audit
                   autogen:
                     podControllers:
-                      enabled: true
+                      # Lowercase plurals, matching the legacy ClusterPolicy
+                      # autogen default. NOT `enabled: true` - that field
+                      # belongs to autogen.validatingAdmissionPolicy.
+                      controllers:
+                        - daemonsets
+                        - deployments
+                        - jobs
+                        - statefulsets
+                        - cronjobs
                   matchConstraints:
                     resourceRules:
                       - apiGroups: [""]
@@ -155,7 +179,15 @@ spec:
                     - Audit
                   autogen:
                     podControllers:
-                      enabled: true
+                      # Lowercase plurals, matching the legacy ClusterPolicy
+                      # autogen default. NOT `enabled: true` - that field
+                      # belongs to autogen.validatingAdmissionPolicy.
+                      controllers:
+                        - daemonsets
+                        - deployments
+                        - jobs
+                        - statefulsets
+                        - cronjobs
                   matchConstraints:
                     resourceRules:
                       - apiGroups: [""]
