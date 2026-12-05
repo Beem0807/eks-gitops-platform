@@ -54,7 +54,7 @@ aws eks list-pod-identity-associations --cluster-name simple-eks --region ap-sou
 | Pod Identity association missing or incorrect | `list-pod-identity-associations` returns empty; `AccessDenied` in logs |
 | Subnet tags missing | Karpenter logs: `no subnets found` - needs both tags below |
 | Security group tag missing | Karpenter logs: `no security groups found` |
-| AMI alias stale | `InvalidAMIID` in logs; amiAlias `al2023@v20260415` no longer resolves |
+| AMI alias does not exist for the cluster's Kubernetes version | `failed to discover any AMIs for alias` in the `nodeclass` controller logs, and `EC2NodeClass` stuck at `AMIsReady: Unknown` / `AwaitingReconciliation` — an **error**, so the condition never even reaches `False`. Confirm with `aws ssm get-parameter --name /aws/service/eks/optimized-ami/<k8s-ver>/amazon-linux-2023/x86_64/standard/<release>/image_id`; `ParameterNotFound` means that release was never published for this version. Mitigated by `amiAlias: al2023@latest` |
 | Pod missing `app=workload` toleration | `describe pod` shows taint mismatch - NodePool has `app=workload:NoSchedule` |
 | Karpenter controller is not running | `kubectl get pods -n karpenter` shows 0/1 |
 | Consolidation racing with scale-out | Karpenter deleting nodes while trying to provision - check logs |

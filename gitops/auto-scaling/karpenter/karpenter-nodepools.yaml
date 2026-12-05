@@ -20,7 +20,46 @@ spec:
         values:
           clusterName: '{{index .metadata.annotations "cluster-name"}}'
           instanceProfileName: '{{index .metadata.annotations "karpenter-instance-profile-name"}}'
-          amiAlias: 'al2023@v20260415'
+          # ── AMI alias ───────────────────────────────────────────────
+          #
+          # `latest`, not a pinned release, and that is a deliberate reversal.
+          #
+          # This was al2023@v20260415. Karpenter resolves an alias through
+          #
+          #   /aws/service/eks/optimized-ami/<K8S VERSION>/amazon-linux-2023/...
+          #
+          # so the pin was silently coupled to the cluster's Kubernetes
+          # version, with nothing anywhere enforcing the relationship. The EKS
+          # 1.36 upgrade broke it: that release was never published for 1.36,
+          # AWS returns ParameterNotFound, and Karpenter logs
+          #
+          #   failed to discover any AMIs for alias (alias=al2023@v20260415)
+          #
+          # The EC2NodeClass then sits at AMIsReady=Unknown forever - an error,
+          # so the condition is never even set to False - and every NodePool
+          # referencing it reports Degraded. No node can be provisioned.
+          #
+          # Why `latest` does not contradict the digest-pinning elsewhere in
+          # this repo: pinning OUR images defends against a tag being moved to
+          # different bytes. This alias is not a tag. It resolves through an
+          # SSM parameter to an immutable, AWS-published AMI ID, and AWS only
+          # ever appends releases. `latest` means "the newest release AWS has
+          # published for THIS cluster version" - it tracks the cluster instead
+          # of silently diverging from it.
+          #
+          # The cost, honestly: node images change on replacement rather than
+          # when you choose, so a regression in a new AMI arrives unannounced.
+          # To take that trade the other way, pin a release that exists for the
+          # CURRENT cluster version:
+          #
+          #   aws ssm get-parameters-by-path --recursive \
+          #     --path /aws/service/eks/optimized-ami/<ver>/amazon-linux-2023/x86_64/standard \
+          #     --query 'Parameters[].Name' --output text \
+          #     | tr '\t' '\n' | grep -oE 'v[0-9]{8}' | sort -u | tail -5
+          #
+          # and add "bump amiAlias" to the EKS upgrade checklist, because
+          # nothing here will remind you.
+          amiAlias: 'al2023@latest'
   template:
     metadata:
       name: 'karpenter-nodepools-{{.nameNormalized}}'

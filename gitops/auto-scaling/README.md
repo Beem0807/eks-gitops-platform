@@ -127,7 +127,7 @@ Applied at sync-wave 4 (after the controller at wave 3). The instance profile na
 | Setting | Value |
 |---------|-------|
 | AMI family | AL2023 |
-| AMI alias | `al2023@v20260415` |
+| AMI alias | `al2023@latest` — **not pinned, deliberately.** Karpenter resolves an alias through an SSM path containing the cluster's Kubernetes version, so a pinned release is silently coupled to the EKS version. Pinning `v20260415` is what broke node provisioning on the 1.36 upgrade |
 | Instance types | `t3a.medium`, `c6a.large` |
 | Capacity type | on-demand |
 | Node expiry | 720h (30 days) |
