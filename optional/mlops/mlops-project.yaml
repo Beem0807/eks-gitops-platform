@@ -63,6 +63,19 @@ spec:
 
   destinations:
     # MLOps platform components and workloads.
+    # The app-of-apps in mlops-platform.yaml syncs `path: gitops` from the
+    # MLOps repository, and that directory holds ApplicationSets - which are
+    # ArgoCD resources and must be created in the `argocd` namespace. Without
+    # this entry the app-of-apps cannot create anything and fails with
+    #
+    #   application destination server '...' and namespace 'argocd' do not
+    #   match any of the allowed destinations in project 'mlops'
+    #
+    # The platform's own `bootstrap` and `platform` projects carry the same
+    # entry for the same reason.
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+
     - server: https://kubernetes.default.svc
       namespace: mlops
     - server: https://kubernetes.default.svc

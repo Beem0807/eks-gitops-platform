@@ -152,10 +152,23 @@ kubectl get ec2nodeclass workload
 
 ## What happens when a node fills up
 
-Three DaemonSets run `priorityClassName: system-node-critical` —
-`prometheus-node-exporter`, `fluent-bit` and the `otel-collector-agent`. That
-has a knock-on effect on both autoscalers which is worth understanding before
-it surprises you in a bill.
+Four DaemonSets run with `priorityClassName: system-node-critical`:
+
+| DaemonSet | Chart | Set by |
+|---|---|---|
+| `prometheus-node-exporter` | `kube-prometheus-stack` | this repo |
+| `fluent-bit` | `fluent-bit` | this repo |
+| `otel-agent-agent` | `opentelemetry-collector` (agent) | this repo |
+| `ebs-csi-node` | `aws-ebs-csi-driver` | the chart's own default |
+
+Those are every DaemonSet the platform actually runs — verified by rendering
+all 24 charts against the committed values, not by inspection. Two charts
+*can* add one and currently do not: Velero's `node-agent` (`deployNodeAgent`)
+and Loki's canary. Enabling either adds a DaemonSet with no toleration and no
+priority, so both need this treatment at the same time.
+
+That priority has a knock-on effect on both autoscalers, worth understanding
+before it surprises you in a bill.
 
 ### Why they need it
 
