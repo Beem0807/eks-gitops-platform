@@ -84,6 +84,38 @@ spec:
             minRunners: 0
             maxRunners: 5
 
+            # ── The LISTENER pod, which is not the runner pod ──────────────
+            #
+            # The controller creates one listener per scale set, in arc-systems,
+            # and it is NOT covered by `template` below - that configures the
+            # runner pods only. With nothing here the listener gets no toleration
+            # and sits Pending forever:
+            #
+            #   0/3 nodes are available: 3 node(s) had untolerated taint(s)
+            #   NotTriggerScaleUp: 1 node(s) had untolerated taint {app: core}
+            #
+            # The listener is what polls GitHub for queued jobs, so while it is
+            # Pending every workflow targeting `runs-on: platform-runners` queues
+            # forever, with nothing naming the cause.
+            #
+            # It belongs on CORE, not workload. It is a small, long-lived control
+            # -plane process; on a Karpenter workload node a consolidation event
+            # could evict the thing that dispatches jobs. The runners below are
+            # the disposable half.
+            listenerTemplate:
+              spec:
+                nodeSelector:
+                  app: core
+                tolerations:
+                  - key: app
+                    operator: Equal
+                    value: core
+                    effect: NoSchedule
+                containers:
+                  # Named `listener` so the chart merges into the real container
+                  # rather than appending a sidecar.
+                  - name: listener
+
             template:
               spec:
                 # Holds the IRSA annotation for ECR push. The chart's own
