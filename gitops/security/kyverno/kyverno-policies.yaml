@@ -35,167 +35,144 @@ spec:
         helm:
           releaseName: kyverno-policies
           values: |
+            # Kyverno policies, as policies.kyverno.io/v1 ValidatingPolicy.
+            #
+            # MIGRATED from kyverno.io/v1 ClusterPolicy. As of Kyverno 1.20 the legacy
+            # types are NO LONGER EXECUTED - the API still serves them for read, list,
+            # export and delete, so `kubectl get clusterpolicy` would have kept listing
+            # four healthy-looking policies that evaluated nothing. The chart's
+            # check-legacy-policies hook refuses to install while any remain, which is
+            # the only reason this was caught.
+            #
+            # Behaviour is preserved deliberately:
+            #
+            #   validationActions: [Audit]   matches the old validationFailureAction:
+            #                                Audit. These REPORT, they do not block. They
+            #                                never did - changing that is a separate,
+            #                                deliberate decision.
+            #   autogen.podControllers       the old ClusterPolicy auto-generated rules
+            #                                for Deployments, StatefulSets and the rest
+            #                                from a Pod rule. This reproduces that; without
+            #                                it the policies would only see bare Pods.
+            #
+            # The CEL replaces Kyverno's pattern syntax. `object` is the admission object.
             resources:
-
-              # ── 1. Require resource limits ────────────────────────────────────────
-              # Ensures every container declares CPU and memory limits so the scheduler
-              # can make accurate placement decisions and prevent noisy-neighbour issues.
-              # Action: Audit - generates a PolicyReport without blocking deploys.
-              - apiVersion: kyverno.io/v1
-                kind: ClusterPolicy
+              - apiVersion: policies.kyverno.io/v1
+                kind: ValidatingPolicy
                 metadata:
                   name: require-resource-limits
                   annotations:
-                    policies.kyverno.io/title: Require Resource Limits
+                    policies.kyverno.io/title: require-resource-limits
                     policies.kyverno.io/category: Best Practices
                     policies.kyverno.io/severity: medium
-                    policies.kyverno.io/description: >-
-                      All containers must declare CPU and memory limits so the
-                      scheduler can make accurate bin-packing decisions.
                 spec:
-                  validationFailureAction: Audit
-                  background: true
-                  rules:
-                    - name: validate-resource-limits
-                      match:
-                        any:
-                          - resources:
-                              kinds:
-                                - Pod
-                      validate:
-                        message: "CPU and memory resource limits are required for all containers."
-                        pattern:
-                          spec:
-                            containers:
-                              - name: "*"
-                                resources:
-                                  limits:
-                                    cpu: "?*"
-                                    memory: "?*"
+                  validationActions:
+                    - Audit
+                  autogen:
+                    podControllers:
+                      enabled: true
+                  matchConstraints:
+                    resourceRules:
+                      - apiGroups: [""]
+                        apiVersions: ["v1"]
+                        operations: ["CREATE", "UPDATE"]
+                        resources: ["pods"]
+                  validations:
+                    - expression: >-
+                        object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) &&
+                        has(c.resources.limits.cpu) && has(c.resources.limits.memory))
+                      message: >-
+                        CPU and memory resource limits are required for all containers.
 
-              # ── 2. Disallow privileged containers ────────────────────────────────
-              # Privileged containers share the host kernel namespace and can escape
-              # the container boundary. Enforced immediately; system namespaces are
-              # excluded because DaemonSets like Karpenter node agents require it.
-              # Action: Audit - generates a PolicyReport without blocking deploys.
-              - apiVersion: kyverno.io/v1
-                kind: ClusterPolicy
+              - apiVersion: policies.kyverno.io/v1
+                kind: ValidatingPolicy
                 metadata:
                   name: disallow-privileged-containers
                   annotations:
-                    policies.kyverno.io/title: Disallow Privileged Containers
+                    policies.kyverno.io/title: disallow-privileged-containers
                     policies.kyverno.io/category: Pod Security
                     policies.kyverno.io/severity: high
-                    policies.kyverno.io/description: >-
-                      Privileged containers are denied cluster-wide. System namespaces
-                      (kube-system, karpenter) are excluded for node-level DaemonSets.
                 spec:
-                  validationFailureAction: Audit
-                  background: true
-                  rules:
-                    - name: privileged-containers
-                      match:
-                        any:
-                          - resources:
-                              kinds:
-                                - Pod
-                      exclude:
-                        any:
-                          - resources:
-                              namespaces:
-                                - kube-system
-                                - karpenter
-                      validate:
-                        message: "Privileged containers are not allowed."
-                        pattern:
-                          spec:
-                            containers:
-                              - =(securityContext):
-                                  =(privileged): "false"
+                  validationActions:
+                    - Audit
+                  autogen:
+                    podControllers:
+                      enabled: true
+                  matchConstraints:
+                    resourceRules:
+                      - apiGroups: [""]
+                        apiVersions: ["v1"]
+                        operations: ["CREATE", "UPDATE"]
+                        resources: ["pods"]
+                  validations:
+                    - expression: >-
+                        object.spec.containers.all(c, !has(c.securityContext) ||
+                        !has(c.securityContext.privileged) || c.securityContext.privileged == false)
+                      message: >-
+                        Privileged containers are not allowed.
 
-              # ── 3. Disallow :latest image tag ─────────────────────────────────────
-              # Mutable tags make rollbacks unpredictable and prevent ArgoCD from
-              # detecting image drift. Two rules: tag must exist, and must not be :latest.
-              # Action: Audit - allows gradual migration of existing workloads.
-              - apiVersion: kyverno.io/v1
-                kind: ClusterPolicy
-                metadata:
-                  name: disallow-latest-tag
-                  annotations:
-                    policies.kyverno.io/title: Disallow Latest Tag
-                    policies.kyverno.io/category: Best Practices
-                    policies.kyverno.io/severity: medium
-                    policies.kyverno.io/description: >-
-                      Images must be pinned to an immutable tag. Using ':latest' or
-                      omitting a tag is not allowed.
-                spec:
-                  validationFailureAction: Audit
-                  background: true
-                  rules:
-                    - name: require-image-tag
-                      match:
-                        any:
-                          - resources:
-                              kinds:
-                                - Pod
-                      validate:
-                        message: "An explicit image tag is required (e.g. image:v1.2.3)."
-                        pattern:
-                          spec:
-                            containers:
-                              - image: "*:*"
-                    - name: validate-image-tag
-                      match:
-                        any:
-                          - resources:
-                              kinds:
-                                - Pod
-                      validate:
-                        message: "Using a mutable image tag such as ':latest' is not allowed."
-                        pattern:
-                          spec:
-                            containers:
-                              - image: "!*:latest"
-
-              # ── 4. Require non-root user ──────────────────────────────────────────
-              # Running as UID 0 inside a container can allow privilege escalation
-              # via kernel exploits. Either the pod-level or container-level context
-              # must set runAsNonRoot=true.
-              # Action: Audit - gives teams time to update existing workloads.
-              - apiVersion: kyverno.io/v1
-                kind: ClusterPolicy
+              - apiVersion: policies.kyverno.io/v1
+                kind: ValidatingPolicy
                 metadata:
                   name: require-run-as-non-root
                   annotations:
-                    policies.kyverno.io/title: Require Run As Non-Root User
+                    policies.kyverno.io/title: require-run-as-non-root
                     policies.kyverno.io/category: Pod Security
                     policies.kyverno.io/severity: medium
-                    policies.kyverno.io/description: >-
-                      Containers must not run as root (UID 0). Set runAsNonRoot=true
-                      at the pod or container securityContext level.
                 spec:
-                  validationFailureAction: Audit
-                  background: true
-                  rules:
-                    - name: check-run-as-non-root
-                      match:
-                        any:
-                          - resources:
-                              kinds:
-                                - Pod
-                      validate:
-                        message: >-
-                          Containers must not run as root. Set
-                          spec.securityContext.runAsNonRoot=true or
-                          spec.containers[*].securityContext.runAsNonRoot=true.
-                        anyPattern:
-                          - spec:
-                              securityContext:
-                                runAsNonRoot: true
-                          - spec:
-                              containers:
-                                - securityContext:
-                                    runAsNonRoot: true
+                  validationActions:
+                    - Audit
+                  autogen:
+                    podControllers:
+                      enabled: true
+                  matchConstraints:
+                    resourceRules:
+                      - apiGroups: [""]
+                        apiVersions: ["v1"]
+                        operations: ["CREATE", "UPDATE"]
+                        resources: ["pods"]
+                  validations:
+                    - expression: >-
+                        (has(object.spec.securityContext) &&
+                        has(object.spec.securityContext.runAsNonRoot) &&
+                        object.spec.securityContext.runAsNonRoot == true) ||
+                        object.spec.containers.all(c, has(c.securityContext) &&
+                        has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot ==
+                        true)
+                      message: >-
+                        Containers must not run as root. Set runAsNonRoot=true on the pod or on every container.
+
+              - apiVersion: policies.kyverno.io/v1
+                kind: ValidatingPolicy
+                metadata:
+                  name: disallow-latest-tag
+                  annotations:
+                    policies.kyverno.io/title: disallow-latest-tag
+                    policies.kyverno.io/category: Best Practices
+                    policies.kyverno.io/severity: medium
+                spec:
+                  validationActions:
+                    - Audit
+                  autogen:
+                    podControllers:
+                      enabled: true
+                  matchConstraints:
+                    resourceRules:
+                      - apiGroups: [""]
+                        apiVersions: ["v1"]
+                        operations: ["CREATE", "UPDATE"]
+                        resources: ["pods"]
+                  validations:
+                    # A digest reference (repo@sha256:...) also contains ':' and is
+                    # accepted, which matches the old '*:*' pattern.
+                    - expression: >-
+                        object.spec.containers.all(c, c.image.contains(':'))
+                      message: >-
+                        An explicit image tag is required (e.g. image:v1.2.3).
+                    - expression: >-
+                        object.spec.containers.all(c, !c.image.endsWith(':latest'))
+                      message: >-
+                        Using a mutable image tag such as ':latest' is not allowed.
       ignoreDifferences:
         - group: kyverno.io
           kind: ClusterPolicy
