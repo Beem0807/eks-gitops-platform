@@ -1,11 +1,11 @@
 # Security
 
-The `gitops/security/` directory deploys the Kyverno admission controller, ClusterPolicy rules, and the Policy Reporter UI into the `security` namespace.
+The `gitops/security/` directory deploys the Kyverno admission controller, `ValidatingPolicy` rules, and the Policy Reporter UI into the `security` namespace.
 
 | File | What it deploys | Sync wave |
 |------|----------------|-----------|
 | `kyverno/kyverno.yaml` | Kyverno admission controller v3.10.0 | 3 |
-| `kyverno/kyverno-policies.yaml` | Four `ClusterPolicy` rules (Audit mode) | 5 |
+| `kyverno/kyverno-policies.yaml` | Four `ValidatingPolicy` rules, CEL-based (Audit mode) | 5 |
 | `kyverno/policy-reporter.yaml` | Policy Reporter UI v2.24.1 + Kyverno plugin | 6 |
 
 ---
@@ -17,7 +17,7 @@ Every pod admission request
         │
         ▼
 Kyverno Admission Controller
-  │  evaluates ClusterPolicy rules
+  │  evaluates ValidatingPolicy rules
   │  writes results to PolicyReport / ClusterPolicyReport objects
   ▼
 Policy Reporter UI
@@ -74,8 +74,9 @@ turned out not to be:
 | New `policies.kyverno.io` (11 CRDs) and `openreports.io` (4) groups | arrive as `CustomResourceDefinition`, which the security AppProject already whitelists. The chart creates no instances |
 | `wgpolicyk8s.io` PolicyReport/ClusterPolicyReport | **still shipped**, so policy-reporter's `kyvernoPlugin` keeps reading the API it expects. `openreports.io` is additive |
 
-The five `ClusterPolicy` definitions in `kyverno-policies.yaml` use
-`kyverno.io/v1`, which is unchanged.
+The four policies in `kyverno-policies.yaml` were **migrated** from
+`kyverno.io/v1 ClusterPolicy` to `policies.kyverno.io/v1 ValidatingPolicy`.
+See below — this was the real cost of the bump.
 
 ### Components
 
@@ -123,17 +124,36 @@ kubectl get clusterpolicyreport
 
 ### ignoreDifferences
 
-Kyverno's admission webhook mutates every `ClusterPolicy` it processes by injecting `skipBackgroundRequests: true` at the rule level. This field is not in the CRD schema for Server-Side Apply, so ArgoCD would permanently show the app as `OutOfSync`. The `ignoreDifferences` block on the ApplicationSet suppresses this:
+Kyverno's admission webhook used to mutate every `ClusterPolicy` by injecting
+`skipBackgroundRequests: true` at the rule level — a field absent from the CRD
+schema for Server-Side Apply, which left the app permanently `OutOfSync` and
+needed an `ignoreDifferences` block to suppress.
 
-```yaml
-ignoreDifferences:
-  - group: kyverno.io
-    kind: ClusterPolicy
-    jqPathExpressions:
-      - .spec.rules[].skipBackgroundRequests
-```
+`ValidatingPolicy` has no `rules` and no such injection, so that block has been
+**removed** rather than retargeted. If new drift appears after the migration,
+add an entry for it then; do not pre-emptively suppress a field nothing writes.
 
----
+### The migration from ClusterPolicy
+
+As of Kyverno **1.20**, `kyverno.io` policy types are no longer executed. The
+API still serves them for read, list, export and delete — so `kubectl get
+clusterpolicy` would have kept listing four healthy-looking policies that
+evaluated nothing, and the Policy Reporter UI would simply have gone empty.
+The chart's `check-legacy-policies` pre-install hook refuses to install while
+any remain, which is the only reason this surfaced.
+
+Behaviour was preserved deliberately:
+
+| | |
+|---|---|
+| `validationActions: [Audit]` | matches the old `validationFailureAction: Audit`. These **report, they do not block** — and never did |
+| `autogen.podControllers.enabled` | the old `ClusterPolicy` auto-generated rules for Deployments, StatefulSets and the rest from a Pod rule. Without this the policies would only see bare Pods |
+| Kyverno's pattern syntax → CEL | `object` is the admission object |
+
+The AppProject needed `policies.kyverno.io/ValidatingPolicy` adding to its
+`clusterResourceWhitelist`; the legacy `kyverno.io/ClusterPolicy` entry stays so
+ArgoCD can prune the old objects.
+
 
 ## Policy Reporter
 

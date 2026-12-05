@@ -261,7 +261,7 @@ limits:
 
 ### Admission control - Kyverno
 
-Kyverno (chart `3.10.0`, Kyverno `v1.20.0`) runs as an admission controller. Four `ClusterPolicy` rules evaluate every pod admission:
+Kyverno (chart `3.10.0`, Kyverno `v1.20.0`) runs as an admission controller. Four `ValidatingPolicy` rules (`policies.kyverno.io/v1`, CEL-based) evaluate every pod admission in **Audit** mode — they report, they do not block:
 
 | Policy | What it checks | Mode |
 |--------|---------------|------|

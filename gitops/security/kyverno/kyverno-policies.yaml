@@ -173,11 +173,15 @@ spec:
                         object.spec.containers.all(c, !c.image.endsWith(':latest'))
                       message: >-
                         Using a mutable image tag such as ':latest' is not allowed.
-      ignoreDifferences:
-        - group: kyverno.io
-          kind: ClusterPolicy
-          jqPathExpressions:
-            - .spec.rules[].skipBackgroundRequests
+      # The old ClusterPolicy needed an ignoreDifferences entry: Kyverno's
+      # webhook injected `skipBackgroundRequests: true` into every rule, a
+      # field absent from the CRD schema for Server-Side Apply, so ArgoCD
+      # showed the app permanently OutOfSync.
+      #
+      # ValidatingPolicy has no `rules` and no such injection, so the entry is
+      # removed rather than retargeted. If a new mutation shows up as drift
+      # after the migration, add a ValidatingPolicy entry here then - do not
+      # pre-emptively suppress a field nothing is writing.
       destination:
         server: '{{.server}}'
         namespace: security
