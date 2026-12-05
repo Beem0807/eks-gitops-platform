@@ -40,6 +40,21 @@ spec:
 
             mode: daemonset
 
+            # DaemonSet on every node, so it inherits the same ceiling node-exporter
+            # hit: on m6a.large the VPC CNI allows 3 x (10-1) + 2 = 29 pods, and a full
+            # node leaves this Pending with "Too many pods" and "No preemption victims
+            # found" - at the default priority of 0 the scheduler may evict nothing.
+            #
+            # system-node-critical lets it displace an ordinary pod. For a node-level
+            # collector that is the right trade: losing traces from a node is worse than
+            # rescheduling one replica of something else, and it matches how aws-node and
+            # kube-proxy already behave.
+            #
+            # Scaling the node group does NOT help a DaemonSet - one pod per node, and the
+            # full node stays full. The structural fix is prefix delegation (29 -> ~110),
+            # now viable on the /20 subnets.
+            priorityClassName: system-node-critical
+
             config:
               receivers:
                 otlp:

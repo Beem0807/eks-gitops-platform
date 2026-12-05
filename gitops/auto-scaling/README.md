@@ -150,6 +150,88 @@ kubectl get ec2nodeclass workload
 
 ---
 
+## What happens when a node fills up
+
+Three DaemonSets run `priorityClassName: system-node-critical` —
+`prometheus-node-exporter`, `fluent-bit` and the `otel-collector-agent`. That
+has a knock-on effect on both autoscalers which is worth understanding before
+it surprises you in a bill.
+
+### Why they need it
+
+A DaemonSet gets exactly one pod per node, so **adding nodes does not help a
+DaemonSet that cannot fit on an existing node**. On `m6a.large` the VPC CNI
+allows
+
+```
+max_pods = ENIs x (IPs - 1) + 2 = 3 x (10 - 1) + 2 = 29
+```
+
+and a core node running the platform control plane reaches that. The pod then
+sits Pending with `Too many pods` and `No preemption victims found` — at the
+default priority of 0 the scheduler is not permitted to evict anything, so it
+waits forever and that node silently stops reporting metrics, logs and traces.
+
+### The chain it sets off
+
+```
+node is at 29 pods
+  └─ node-critical DaemonSet preempts an ordinary pod
+       └─ evicted pod becomes Pending
+            └─ an autoscaler reacts — WHICH ONE depends on where it can run
+```
+
+| Evicted pod can run on | Who responds | Ceiling |
+|---|---|---|
+| workload nodes (tolerates `app=workload`) | **Karpenter** provisions a node | the NodePool's own limits |
+| core only (`app=core`) | **Cluster Autoscaler** grows the managed node group | **`node_max_size`, currently 4** |
+
+So eviction usually costs money rather than availability — a node appears and
+the pod lands on it.
+
+### The case that does not self-heal
+
+**A core-pinned pod evicted when the core group is already at `node_max_size`
+stays Pending indefinitely.** Karpenter cannot rescue it: it only manages the
+`workload` NodePool, and its nodes carry `app=workload:NoSchedule`, which a
+core-pinned pod does not tolerate. Cluster Autoscaler is the only thing that
+can grow core, and at the cap it has nowhere to go.
+
+That is the real ceiling on this platform: **4 core nodes x 29 pods**, minus a
+DaemonSet slot on each. Everything pinned to `app=core` — ArgoCD, Prometheus,
+Grafana, Crossplane's providers, Kyverno, the ARC listener — competes inside
+it.
+
+A related symptom, seen on an unschedulable pod before its toleration was
+fixed:
+
+```
+NotTriggerScaleUp: pod didn't trigger scale-up:
+  1 node(s) had untolerated taint {app: core}
+```
+
+That is Cluster Autoscaler declining to grow the core group because the pod
+would not tolerate the taint on the nodes it would create. The fix is the
+pod's toleration, not the group size.
+
+### Reducing the pressure rather than absorbing it
+
+Preemption and scale-up treat the symptom. The cause is 29 pods per node, and
+**prefix delegation takes it to roughly 110** — about 4x, at no extra cost.
+
+It was correctly rejected earlier in this platform's life, when the subnets
+were `/26`: prefix delegation hands each ENI a `/28`, so it needs 16
+contiguous addresses and fragments small subnets badly. The subnets are now
+`/20`, so that objection no longer applies.
+
+Two halves are required, and doing only the first changes nothing:
+
+1. `ENABLE_PREFIX_DELEGATION=true` on the VPC CNI
+2. an explicit `max_pods` in the node bootstrap — otherwise kubelet keeps
+   reporting 29 regardless of what the CNI can allocate
+
+It rolls every core node, so it is a deliberate change rather than a drive-by.
+
 ## metrics-server
 
 A hard prerequisite for HPA - without it the HPA controller cannot read pod CPU/memory utilization and no scaling decisions are made.

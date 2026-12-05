@@ -168,6 +168,34 @@ spec:
 
             prometheus-node-exporter:
               enabled: true
+
+              # node-exporter is a DaemonSet, so scaling the node group does
+              # not help it: every node gets exactly one pod, and a node that
+              # is full stays full. On m6a.large the VPC CNI allows
+              #
+              #   max_pods = ENIs x (IPs - 1) + 2 = 3 x 9 + 2 = 29
+              #
+              # and a core node running the platform control plane reaches that.
+              # The pod then sits Pending with
+              #
+              #   0/4 nodes are available: 1 Too many pods
+              #   No preemption victims found for incoming pod
+              #
+              # "no preemption victims" is the actionable half: at the default
+              # priority of 0 the scheduler has nothing it is allowed to evict.
+              # system-node-critical lets it displace an ordinary pod, which is
+              # the right trade - losing node metrics on a node is worse than
+              # rescheduling one replica of something else, and it is how
+              # aws-node and kube-proxy already behave.
+              #
+              # This does NOT fix the underlying 29-pod ceiling. Prefix
+              # delegation does, and is now viable since the subnets are /20;
+              # it was correctly rejected when they were /26.
+              priorityClassName: system-node-critical
+
+              # Exists/NoSchedule, so it lands on core and workload nodes
+              # alike. A node-level exporter that skips the Karpenter nodes
+              # running the actual jobs would be monitoring the wrong half.
               tolerations:
                 - operator: "Exists"
                   effect: "NoSchedule"

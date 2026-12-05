@@ -984,6 +984,38 @@ cleanup_kubernetes_resources() {
   echo "Kubernetes nuke pass completed. AWS cleanup will remove leftover ALBs/NLBs/SGs/EBS/S3."
 }
 
+_wait_for_load_balancers_gone() {
+  # `aws elbv2 delete-load-balancer` returns immediately; the ALB and - more
+  # importantly - its ENIs in the subnets take a minute or two to disappear.
+  # Running terraform destroy before then puts us back where we started, so
+  # this blocks until AWS reports them gone.
+  [[ -z "$CLUSTER_NAME" || -z "$AWS_REGION" ]] && return 0
+  echo "Waiting for load balancers to finish deleting..."
+  for i in $(seq 1 30); do
+    local remaining
+    remaining="$(aws elbv2 describe-load-balancers \
+      --region "$AWS_REGION" \
+      --query "LoadBalancers[].LoadBalancerArn" \
+      --output text 2>/dev/null || true)"
+    local still=0
+    for lb_arn in $remaining; do
+      local tag
+      tag="$(aws elbv2 describe-tags --region "$AWS_REGION" --resource-arns "$lb_arn" \
+        --query "TagDescriptions[0].Tags[?Key=='elbv2.k8s.aws/cluster'||Key=='kubernetes.io/cluster/${CLUSTER_NAME}'] | [0].Value" \
+        --output text 2>/dev/null || true)"
+      [[ -n "$tag" && "$tag" != "None" ]] && still=$((still + 1))
+    done
+    if [[ "$still" -eq 0 ]]; then
+      echo "  All cluster load balancers are gone."
+      return 0
+    fi
+    echo "  $still load balancer(s) still deleting ($i/30)..."
+    sleep 10
+  done
+  echo "  WARNING: load balancers still present after 5 minutes." >&2
+  echo "  terraform destroy may fail on DependencyViolation detaching the IGW." >&2
+}
+
 cleanup_leftover_aws_load_balancers() {
   if [[ -z "$CLUSTER_NAME" || -z "$AWS_REGION" ]]; then
     echo "Terraform outputs cluster_name/region not available. Skipping AWS Load Balancer cleanup."
@@ -1284,8 +1316,31 @@ cleanup_karpenter_ec2_instances
 
 cleanup_s3_buckets
 
+# BEFORE terraform destroy, not after.
+#
+# cleanup_kubernetes_resources force-removes the Ingress finalizer
+# (ingress.k8s.aws/resources). That finalizer is the ONLY thing that makes the
+# load balancer controller delete the ALB - strip it and the Ingress vanishes
+# from Kubernetes while the ALB lives on in AWS. The verification loop then
+# reports zero Ingresses and we proceed, which is a false green.
+#
+# The orphaned ALB keeps ENIs in the subnets, so terraform destroy hangs
+# detaching the Internet Gateway:
+#
+#   DependencyViolation: Network vpc-... has some mapped public address(es)
+#
+# These two sweeps existed already but ran AFTER terraform destroy, so the
+# thing that would have fixed it never got to run. Both target only
+# controller-created resources - LBs tagged elbv2.k8s.aws/cluster or
+# kubernetes.io/cluster/<name>, and SGs tagged elbv2.k8s.aws/cluster or
+# ingress.k8s.aws/cluster - never anything Terraform manages.
+cleanup_leftover_aws_load_balancers
+_wait_for_load_balancers_gone
+cleanup_leftover_aws_security_groups
+
 terraform destroy -auto-approve -input=false
 
+# Second pass. Idempotent, and catches anything the destroy itself stranded.
 cleanup_leftover_aws_load_balancers
 cleanup_leftover_aws_security_groups
 cleanup_ebs_volumes_and_snapshots
