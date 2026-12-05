@@ -121,6 +121,25 @@ spec:
       kind: MutatingWebhookConfiguration
     - group: admissionregistration.k8s.io
       kind: ValidatingWebhookConfiguration
+    # Kubeflow Pipelines' upstream kustomize base creates one PriorityClass,
+    # `workflow-controller` at value 1000000, and the Argo workflow controller
+    # Deployment references it by name. Rendering the overlay is the only way
+    # to see this: no file in the MLOps repository mentions a PriorityClass.
+    - group: scheduling.k8s.io
+      kind: PriorityClass
+    # Both cluster-scoped KServe kinds, from two different charts.
+    #
+    # kserve-resources creates one ClusterStorageContainer - the
+    # storage-initializer that fetches a model from S3 into the predictor pod.
+    #
+    # kserve-runtime-configs creates the ClusterServingRuntimes, which map a
+    # model format to the container that serves it. `fraud-detection` names
+    # `kserve-sklearnserver` explicitly, so without this the InferenceService
+    # never gets a runtime.
+    - group: serving.kserve.io
+      kind: ClusterStorageContainer
+    - group: serving.kserve.io
+      kind: ClusterServingRuntime
 
   # ── What this project can actually do, stated honestly ──────────────────────
   #
