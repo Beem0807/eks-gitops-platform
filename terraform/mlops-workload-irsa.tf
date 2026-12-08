@@ -35,21 +35,43 @@
 # names change between releases, and each would need a Terraform change. The
 # read/write versus read-only boundary is where the real risk reduction is.
 #
-# ── Why the policies name no resources ──────────────────────────────────────
+# ── How S3 access is scoped, and the approach that failed ───────────────────
 #
-# Terraform cannot reference a bucket Crossplane has not created yet, and
-# chasing that with a Terraform change per bucket would defeat self-service
-# provisioning. It does not have to: every S3 and SQS data-plane action supports
-# tag conditions, and for S3 the s3:BucketTag key applies to object-level
-# actions as well as bucket-level ones.
+# Terraform cannot reference a bucket Crossplane has not created yet, and a
+# Terraform change per bucket would defeat self-service provisioning. The S3
+# statements therefore scope to a NAME PREFIX - var.mlops_bucket_prefix - which
+# the consuming repository fixes in gitops/crossplane/s3-buckets.yaml. A new
+# MLOps bucket under that prefix needs no IAM change.
 #
-# So the grant is a tag match. Tagging a Crossplane-provisioned bucket
-# Workload=mlops is what brings it into scope - no IAM change, no Terraform run.
+# SQS still authorises by tag: aws:ResourceTag works for SQS without any opt-in.
 #
-# The tag is therefore doing authorisation work, which is worth stating plainly:
-# whoever can set tags on a Crossplane resource can bring it into scope. Nothing
-# enforces the tag, so a bucket created without it is simply unreadable -
-# AccessDenied, which is the safe direction to fail.
+# ── Why S3 does NOT authorise by tag ────────────────────────────────────────
+#
+# It did, and it denied everything. The statements carried
+#
+#     condition { variable = "s3:BucketTag/Workload"  values = ["mlops"] }
+#
+# and the buckets carried Workload=mlops. Every object action still failed:
+#
+#     HeadObject  403 Forbidden   .../dvc/files/md5/e9/0efcb...
+#     PutObject   403 AccessDenied "no identity-based policy allows the
+#                                   s3:PutObject action"
+#
+# s3:BucketTag is real, but per AWS's own documentation it "is applicable only
+# after ABAC is enabled on your bucket", and "by default, ABAC is disabled for
+# all Amazon S3 general purpose buckets". An unevaluated condition means the
+# Allow never applies, so the result is an implicit deny on read AND write -
+# with the tag plainly visible on the bucket, which makes it look like anything
+# except an authorisation problem.
+#
+# Enabling ABAC would make it work and was rejected: once it is on, S3 stops
+# accepting PutBucketTagging, which is exactly how Crossplane's upjet provider
+# manages bucket tags. The platform would trade a working IAM policy for a
+# provider that cannot reconcile a tag change.
+#
+# A prefix also grants LESS than the tag form did: that policy named
+# arn:aws:s3:::*/* - every object in the account - and relied entirely on a
+# condition that matched nothing.
 #
 # ── Why IRSA rather than Pod Identity ───────────────────────────────────────
 #
@@ -87,8 +109,11 @@ locals {
     "mlops"
   ]
 
-  # The tag that grants access. Must match the tags on the Crossplane manifests
-  # in the consuming repository.
+  # The tag that grants SQS access. Must match the tags on the Crossplane
+  # manifests in the consuming repository.
+  #
+  # S3 no longer uses it - see the header. aws:ResourceTag works for SQS with no
+  # per-queue opt-in, which is why the two services are scoped differently.
   mlops_workload_tag_key   = "Workload"
   mlops_workload_tag_value = "mlops"
 }
@@ -128,12 +153,11 @@ data "aws_iam_policy_document" "mlops_pipeline_trust" {
 }
 
 data "aws_iam_policy_document" "mlops_pipeline" {
-  #checkov:skip=CKV_AWS_111: resource ARNs are necessarily wildcards - the policy authorises by tag because the resources are provisioned by Crossplane after this role exists. Access is bounded by the Workload tag condition on every statement.
-  #checkov:skip=CKV_AWS_356: same reason. S3 bucket ARNs are also global, so arn:aws:s3:::* is the only expressible scope.
+  #checkov:skip=CKV_AWS_111: the write actions are scoped to buckets under var.mlops_bucket_prefix, not to *. Exact bucket ARNs are not expressible here - Crossplane creates the buckets after this role - and a Terraform change per bucket would defeat self-service provisioning.
+  #checkov:skip=CKV_AWS_356: the trailing wildcard is the object path within those buckets, not an unscoped resource.
 
-  # Dataset, artifact and monitoring-report objects. s3:BucketTag refers to the
-  # containing bucket's tags and is valid on object-level actions, which is what
-  # makes a tag-scoped object policy possible at all.
+  # Dataset, artifact and monitoring-report objects, scoped by bucket-name
+  # prefix. See the header for why this is not a tag condition.
   statement {
     sid    = "MlopsPipelineObjectAccess"
     effect = "Allow"
@@ -147,13 +171,7 @@ data "aws_iam_policy_document" "mlops_pipeline" {
       "s3:ListMultipartUploadParts"
     ]
 
-    resources = ["arn:aws:s3:::*/*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "s3:BucketTag/${local.mlops_workload_tag_key}"
-      values   = [local.mlops_workload_tag_value]
-    }
+    resources = ["arn:aws:s3:::${var.mlops_bucket_prefix}*/*"]
   }
 
   # Listing is a bucket-level action, so it needs the bucket ARN rather than the
@@ -171,13 +189,7 @@ data "aws_iam_policy_document" "mlops_pipeline" {
       "s3:GetBucketLocation"
     ]
 
-    resources = ["arn:aws:s3:::*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "s3:BucketTag/${local.mlops_workload_tag_key}"
-      values   = [local.mlops_workload_tag_value]
-    }
+    resources = ["arn:aws:s3:::${var.mlops_bucket_prefix}*"]
   }
 
   # Dataset ingestion queue. Only the ingestion worker uses this, but it runs in
@@ -210,7 +222,7 @@ data "aws_iam_policy_document" "mlops_pipeline" {
 
 resource "aws_iam_policy" "mlops_pipeline" {
   name        = "${var.cluster_name}-mlops-pipeline"
-  description = "Read/write access for MLOps pipeline workloads - S3 and SQS resources tagged ${local.mlops_workload_tag_key}=${local.mlops_workload_tag_value}"
+  description = "Read/write access for MLOps pipeline workloads - S3 buckets named ${var.mlops_bucket_prefix}* and SQS queues tagged ${local.mlops_workload_tag_key}=${local.mlops_workload_tag_value}"
   policy      = data.aws_iam_policy_document.mlops_pipeline.json
 
   tags = local.common_tags
@@ -260,7 +272,7 @@ data "aws_iam_policy_document" "mlops_serving_trust" {
 }
 
 data "aws_iam_policy_document" "mlops_serving" {
-  #checkov:skip=CKV_AWS_356: S3 bucket ARNs are global, so arn:aws:s3:::* is the only expressible scope. Access is bounded by the Workload tag condition. The single write action, PutObject, is further scoped to the observations/ prefix - see MlopsServingWritePayloadLogs.
+  #checkov:skip=CKV_AWS_356: scoped to buckets under var.mlops_bucket_prefix; the trailing wildcard is the object path. The single write action, PutObject, is further scoped to the observations/ prefix - see MlopsServingWritePayloadLogs.
 
   # Reading a model artifact. KServe's storage-initializer lists the model
   # prefix and then downloads each object, so ListBucket is required alongside
@@ -277,13 +289,7 @@ data "aws_iam_policy_document" "mlops_serving" {
       "s3:GetObjectVersion"
     ]
 
-    resources = ["arn:aws:s3:::*/*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "s3:BucketTag/${local.mlops_workload_tag_key}"
-      values   = [local.mlops_workload_tag_value]
-    }
+    resources = ["arn:aws:s3:::${var.mlops_bucket_prefix}*/*"]
   }
 
   # Payload logging, and ONLY payload logging.
@@ -319,13 +325,7 @@ data "aws_iam_policy_document" "mlops_serving" {
       "s3:PutObject"
     ]
 
-    resources = ["arn:aws:s3:::*/observations/*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "s3:BucketTag/${local.mlops_workload_tag_key}"
-      values   = [local.mlops_workload_tag_value]
-    }
+    resources = ["arn:aws:s3:::${var.mlops_bucket_prefix}*/observations/*"]
   }
 
   statement {
@@ -337,19 +337,13 @@ data "aws_iam_policy_document" "mlops_serving" {
       "s3:GetBucketLocation"
     ]
 
-    resources = ["arn:aws:s3:::*"]
-
-    condition {
-      test     = "StringEquals"
-      variable = "s3:BucketTag/${local.mlops_workload_tag_key}"
-      values   = [local.mlops_workload_tag_value]
-    }
+    resources = ["arn:aws:s3:::${var.mlops_bucket_prefix}*"]
   }
 }
 
 resource "aws_iam_policy" "mlops_serving" {
   name        = "${var.cluster_name}-mlops-serving"
-  description = "Read-only model artifact access for KServe predictors - S3 resources tagged ${local.mlops_workload_tag_key}=${local.mlops_workload_tag_value}"
+  description = "Read-only model artifact access for KServe predictors - S3 buckets named ${var.mlops_bucket_prefix}*"
   policy      = data.aws_iam_policy_document.mlops_serving.json
 
   tags = local.common_tags

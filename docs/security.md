@@ -51,9 +51,43 @@ wildcard a namespace.
 
 | Role | Trust | Permissions |
 |------|-------|-------------|
-| `<cluster>-mlops-pipeline` | `StringLike system:serviceaccount:` on `mlops-system:*`, `kubeflow:*` | S3 **read/write** and SQS data-plane actions, conditioned on `Workload=mlops` |
-| `<cluster>-mlops-serving` | `StringLike system:serviceaccount:mlops:*` | S3 read (`GetObject`, `ListBucket`) plus **one** write: `s3:PutObject` scoped to `*/observations/*`. All conditioned on `Workload=mlops`. No delete, no ACL, no multipart abort |
+| `<cluster>-mlops-pipeline` | `StringLike system:serviceaccount:` on `mlops-system:*`, `kubeflow:*` | S3 **read/write** on buckets named `<prefix>*`, plus SQS data-plane actions conditioned on `Workload=mlops` |
+| `<cluster>-mlops-serving` | `StringLike system:serviceaccount:mlops:*` | S3 read (`GetObject`, `ListBucket`) on `<prefix>*` plus **one** write: `s3:PutObject` scoped to `<prefix>*/observations/*`. No delete, no ACL, no multipart abort |
 | `<cluster>-arc-runner` | Exact: `arc-runners:arc-runner` | ECR push and pull, plus `ecr:GetAuthorizationToken` |
+
+**S3 is scoped by bucket-name prefix, SQS by tag, and the asymmetry is
+deliberate.** Both were tag-conditioned at first — `s3:BucketTag/Workload` and
+`aws:ResourceTag/Workload` — so that a Crossplane-provisioned resource came
+into scope by being tagged, with no Terraform run. It works for SQS. For S3 it
+denied everything:
+
+```
+HeadObject  403 Forbidden     .../dvc/files/md5/e9/0efcb...
+PutObject   403 AccessDenied  "no identity-based policy allows the
+                               s3:PutObject action"
+```
+
+with `Workload=mlops` plainly present on both buckets. `s3:BucketTag` is a real
+condition key, but AWS evaluates it **only after ABAC is explicitly enabled on
+the bucket**, and ABAC is disabled by default on every general-purpose bucket.
+An unevaluated condition means the `Allow` never applies, so the outcome is an
+implicit deny on read *and* write — which looks like anything except an
+authorisation problem, because the tag the policy names is right there.
+
+Enabling ABAC (`aws s3api put-bucket-abac`) would have worked and was rejected:
+once it is on, S3 stops accepting `PutBucketTagging`, which is precisely how
+Crossplane's upjet provider manages bucket tags. That trades a working policy
+for a provider that cannot reconcile a tag change.
+
+The prefix form also grants **less**. The tag version named
+`arn:aws:s3:::*/*` — every object in the account — and relied entirely on a
+condition that matched nothing. `arn:aws:s3:::<prefix>*/*` names real
+resources, and the Terraform state bucket is outside it.
+
+The prefix is `var.mlops_bucket_prefix`, which must agree with the bucket names
+the consuming repository fixes in `gitops/crossplane/s3-buckets.yaml`. A new
+MLOps bucket under that prefix still needs no IAM change; one outside it is
+unreadable, which is the safe direction to fail.
 
 The MLOps policy names **no resources**. Terraform cannot reference a bucket
 Crossplane has not created yet, and every S3, SQS, and ECR data-plane action

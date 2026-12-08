@@ -207,3 +207,21 @@ variable "mlops_github_app_private_key" {
   default     = ""
   sensitive   = true
 }
+
+variable "mlops_bucket_prefix" {
+  description = <<-EOT
+    Name prefix of the S3 buckets the MLOps workloads may access.
+
+    The MLOps repository's Crossplane claims fix the bucket names
+    (gitops/crossplane/s3-buckets.yaml), so the prefix is knowable here even
+    though the buckets themselves are created after this role exists. The IAM
+    policies scope to `arn:aws:s3:::<prefix>*`, which keeps a new MLOps bucket
+    from needing a Terraform change while still naming real resources.
+
+    This replaced an `s3:BucketTag` condition. That key is only evaluated after
+    ABAC is explicitly enabled per bucket - disabled by default - so the
+    condition never matched and every object action was implicitly denied.
+  EOT
+  type        = string
+  default     = "nabeem-fraud-detection-"
+}
