@@ -70,8 +70,30 @@ spec:
               initialDelaySeconds: 30
               timeoutSeconds: 5
 
+            # ── No default rules ────────────────────────────────────────
+            #
+            # `default: true` installs the chart's stock rule set, whose
+            # seriesQuery selectors match broadly - `^container_.*` across every
+            # pod and container. The adapter re-runs that discovery on a timer
+            # and holds the result, so its memory scales with the number of
+            # series Prometheus is holding, not with the number of HPAs asking
+            # questions. On this cluster that exceeded the 512Mi limit
+            #
+            # Raising the limit would buy quiet, not correctness: **nothing
+            # consumes these metrics.** No HorizontalPodAutoscaler in either
+            # repository references custom.metrics.k8s.io or
+            # external.metrics.k8s.io - the only mentions are an AppProject
+            # whitelist entry and a comment - and the one real autoscaling need,
+            # SQS depth for the ingestion ScaledJob, is KEDA's, served through
+            # its own metrics API.
+            #
+            # So the adapter stays (the APIService registration is the thing
+            # worth keeping) and does no discovery until something asks. Adding
+            # an HPA on a custom metric means adding the rule it needs here,
+            # which is also the point at which its memory cost becomes
+            # attributable to a consumer.
             rules:
-              default: true
+              default: false
       destination:
         server: '{{.server}}'
         namespace: monitoring

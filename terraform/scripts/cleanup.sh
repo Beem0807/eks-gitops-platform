@@ -91,7 +91,7 @@ _force_terminate_karpenter_instances() {
     remaining="$(aws ec2 describe-instances \
       --region "$AWS_REGION" \
       --instance-ids $unique_ids \
-      --filters "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+      --filters "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down" \
       --query "Reservations[].Instances[].InstanceId" \
       --output text 2>/dev/null | wc -w | tr -d ' ')"
 
@@ -1154,6 +1154,151 @@ cleanup_leftover_aws_security_groups() {
   done
 }
 
+# ---------------------------------------------------------------------------
+# Orphaned ENIs. The reason `terraform destroy` HANGS on the VPC rather than
+# failing on it.
+#
+# A subnet cannot be deleted while any network interface sits in it, and the
+# AWS provider does not fail fast on that - it retries DeleteSubnet,
+# DetachInternetGateway and DeleteVpc for 20-40 minutes before giving up. So
+# the post-destroy sweep that would have fixed it does not run until the hang
+# is already over, which is exactly the trap that put the load balancer sweep
+# in the wrong place.
+#
+# Killing a hung destroy is not an option: the backend is S3 with
+# `use_lockfile = true`, so a SIGTERM mid-destroy strands a lock file and the
+# next run needs `terraform force-unlock`. The fix is to leave nothing for it
+# to block on.
+#
+# Only `available` ENIs are deleted. "available" means detached - nothing is
+# using it, by definition - so this cannot take an interface away from a live
+# resource. Terraform manages no ENIs in this stack; these are leaked by the
+# VPC CNI (descriptions like `aws-K8S-i-<instance>`), by deleted load
+# balancers, or by instances that went away mid-allocation.
+#
+# ENIs still `in-use` are reported rather than deleted, because an in-use ENI
+# means something is still alive that should have been cleaned up first - and
+# the attachment tells you what.
+# ---------------------------------------------------------------------------
+cleanup_orphaned_enis() {
+  if [[ -z "$AWS_REGION" ]]; then
+    echo "AWS_REGION not available. Skipping ENI sweep."
+    return 0
+  fi
+
+  local vpc_id="$VPC_ID"
+  if [[ -z "$vpc_id" && -n "$CLUSTER_NAME" ]]; then
+    vpc_id="$(aws ec2 describe-vpcs \
+      --region "$AWS_REGION" \
+      --filters "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned,shared" \
+      --query "Vpcs[0].VpcId" --output text 2>/dev/null || true)"
+    [[ "$vpc_id" == "None" ]] && vpc_id=""
+  fi
+
+  if [[ -z "$vpc_id" ]]; then
+    echo "VPC ID not found. Skipping ENI sweep."
+    return 0
+  fi
+
+  echo "Sweeping orphaned ENIs in VPC $vpc_id (detached only)..."
+
+  local eni_ids
+  eni_ids="$(aws ec2 describe-network-interfaces \
+    --region "$AWS_REGION" \
+    --filters "Name=vpc-id,Values=${vpc_id}" "Name=status,Values=available" \
+    --query "NetworkInterfaces[].NetworkInterfaceId" \
+    --output text 2>/dev/null || true)"
+
+  if [[ -z "$eni_ids" ]]; then
+    echo "  No detached ENIs."
+  else
+    for eni_id in $eni_ids; do
+      local description
+      description="$(aws ec2 describe-network-interfaces \
+        --region "$AWS_REGION" --network-interface-ids "$eni_id" \
+        --query "NetworkInterfaces[0].Description" --output text 2>/dev/null || true)"
+      echo "  Deleting detached ENI $eni_id (${description:-no description})"
+      aws ec2 delete-network-interface \
+        --region "$AWS_REGION" --network-interface-id "$eni_id" || true
+    done
+  fi
+
+  # Diagnose, do not delete. If destroy still hangs after this, these lines
+  # name the resource holding the subnet.
+  local in_use
+  in_use="$(aws ec2 describe-network-interfaces \
+    --region "$AWS_REGION" \
+    --filters "Name=vpc-id,Values=${vpc_id}" "Name=status,Values=in-use" \
+    --query "NetworkInterfaces[].[NetworkInterfaceId,InterfaceType,Description]" \
+    --output text 2>/dev/null || true)"
+
+  if [[ -n "$in_use" ]]; then
+    echo "  ENIs still IN USE - whatever owns these will block subnet deletion:"
+    echo "$in_use" | sed 's/^/    /'
+    echo "  (a NAT gateway ENI is expected here; Terraform deletes it with the NAT)"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Orphaned ECR repositories.
+#
+# The primary path is Crossplane: `kubectl delete managed -A --all` deletes the
+# Repository resources and the provider deletes the repositories in AWS. That
+# now works even for repositories holding images, because the claims set
+# `forceDelete: true` - without it AWS answers DeleteRepository with
+# RepositoryNotEmptyException and the resource sits in Deleting forever.
+#
+# This is the backstop for when the primary path cannot run: the cluster is
+# already gone, Crossplane was uninstalled, or the provider could not reach
+# AWS. verify_cleanup already DETECTS these and warns; it never collected them,
+# so a teardown that lost the cluster left three repositories billing for
+# storage with nothing left to delete them.
+#
+# Scoped by BOTH tags. ManagedBy=crossplane alone is what verify_cleanup warns
+# on, and it is too broad to delete on - in an account with a second cluster it
+# would match that cluster's repositories too. The Cluster tag is what makes
+# this specific, and it is why the MLOps claims now set it.
+#
+# --force is safe for images in a way it would not be for data: every image is
+# rebuilt from a commit by build-images.yml, and the digest pins in Git name
+# exactly which commit. Nothing unrecoverable is held. S3 buckets are
+# deliberately NOT swept here - cleanup_s3_buckets handles them, and data is
+# not reconstructible from a commit.
+# ---------------------------------------------------------------------------
+cleanup_leftover_ecr_repositories() {
+  if [[ -z "$AWS_REGION" || -z "$CLUSTER_NAME" ]]; then
+    echo "AWS_REGION/CLUSTER_NAME not available. Skipping ECR sweep."
+    return 0
+  fi
+
+  echo "Sweeping orphaned ECR repositories for cluster $CLUSTER_NAME..."
+
+  local arns
+  arns="$(aws resourcegroupstaggingapi get-resources \
+    --region "$AWS_REGION" \
+    --tag-filters "Key=ManagedBy,Values=crossplane" "Key=Cluster,Values=${CLUSTER_NAME}" \
+    --resource-type-filters "ecr" \
+    --query "ResourceTagMappingList[].ResourceARN" \
+    --output text 2>/dev/null || true)"
+
+  if [[ -z "$arns" || "$arns" == "None" ]]; then
+    echo "  No ECR repositories tagged for this cluster."
+    return 0
+  fi
+
+  for arn in $arns; do
+    # arn:aws:ecr:<region>:<account>:repository/<name>
+    local repo="${arn##*repository/}"
+    [[ -z "$repo" ]] && continue
+    echo "  Deleting ECR repository: $repo (--force, discards images)"
+    aws ecr delete-repository \
+      --region "$AWS_REGION" \
+      --repository-name "$repo" \
+      --force >/dev/null 2>&1 \
+      || echo "    WARNING: could not delete $repo - check it manually"
+  done
+}
+
 cleanup_ebs_volumes_and_snapshots() {
   if [[ -z "$CLUSTER_NAME" || -z "$AWS_REGION" ]]; then
     echo "Terraform outputs cluster_name/region not available. Skipping EBS cleanup."
@@ -1338,12 +1483,23 @@ cleanup_leftover_aws_load_balancers
 _wait_for_load_balancers_gone
 cleanup_leftover_aws_security_groups
 
+# After the load balancers are gone, their ENIs are released - so sweep last,
+# once there is nothing left to create new ones. See the function comment for
+# why this cannot wait until after destroy.
+cleanup_orphaned_enis
+
 terraform destroy -auto-approve -input=false
 
 # Second pass. Idempotent, and catches anything the destroy itself stranded.
 cleanup_leftover_aws_load_balancers
 cleanup_leftover_aws_security_groups
+cleanup_orphaned_enis
 cleanup_ebs_volumes_and_snapshots
+
+# After the Crossplane path has had its chance and the cluster is gone. Scoped
+# to this cluster's tags; see the function comment for why ManagedBy alone is
+# not enough to delete on.
+cleanup_leftover_ecr_repositories
 cleanup_leftover_vpc
 
 verify_cleanup
