@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# The AWS CLI pipes output through a pager when stdout is a terminal, so any
+# `aws` call whose output is neither captured nor redirected opens `less` and
+# blocks until someone quits it. In a script that reads as a hang: the run
+# stops partway through, and Ctrl+C both quits the pager AND lets the script
+# continue - which makes it look intermittent rather than deterministic.
+#
+# Empty disables it. Set here rather than on individual calls so a future
+# `aws` line cannot reintroduce the hang by forgetting --no-cli-pager.
+export AWS_PAGER=""
+
+
 ROOT_DIR="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 TF_DIR="${ROOT_DIR}/terraform"
 
