@@ -136,49 +136,74 @@ spec:
                     value: workload
                     effect: NoSchedule
 
-                containers:
-                  - name: runner
-                    image: ghcr.io/actions/actions-runner:2.338.2
-                    command: ["/home/runner/run.sh"]
-                    env:
-                      # Points docker/build-push-action and buildctl at the
-                      # sidecar below over localhost.
-                      - name: BUILDKIT_HOST
-                        value: tcp://localhost:1234
-                    resources:
-                      requests:
-                        cpu: 500m
-                        memory: 1Gi
-                      limits:
-                        cpu: "2"
-                        memory: 4Gi
-
-                  # Rootless BuildKit for image builds.
-                  #
-                  # Deliberately NOT containerMode: dind, and deliberately no
-                  # hostPath mount of /var/run/docker.sock. The Docker socket is
-                  # a root-equivalent interface to the node: a workflow that
-                  # reaches it can start a privileged container, mount the host
-                  # filesystem, and read every other pod's secrets. On a runner
-                  # that executes pull-request code that is a cluster takeover,
-                  # not a hardening nit. dind is the same exposure in a
-                  # different shape - it needs a privileged container.
-                  #
-                  # Rootless BuildKit needs no privilege and no node access. The
-                  # Unconfined seccomp and AppArmor profiles are required
-                  # because it uses user namespaces and overlayfs inside the
-                  # container; that is a much narrower concession than
-                  # privileged.
+                # ── Rootless BuildKit, as a NATIVE SIDECAR ──────────────────
+                #
+                # Deliberately NOT containerMode: dind, and deliberately no
+                # hostPath mount of /var/run/docker.sock. The Docker socket is
+                # a root-equivalent interface to the node: a workflow that
+                # reaches it can start a privileged container, mount the host
+                # filesystem, and read every other pod's secrets. On a runner
+                # that executes pull-request code that is a cluster takeover,
+                # not a hardening nit. dind is the same exposure in a different
+                # shape - it needs a privileged container.
+                #
+                # Rootless BuildKit needs no privilege and no node access. The
+                # Unconfined seccomp and AppArmor profiles are required because
+                # it uses user namespaces and overlayfs inside the container;
+                # that is a much narrower concession than privileged.
+                #
+                # ── Why initContainers rather than containers ───────────────
+                #
+                # It was container #2, behind `runner`. kubelet serialises image
+                # pulls by default, so it pulled the runner image, STARTED the
+                # runner, and only then began pulling BuildKit's 123 MB. The job
+                # was already executing against a sidecar that did not exist
+                # yet, and buildx reported:
+                #
+                #     #1 [internal] waiting for connection
+                #     #1 ERROR: context deadline exceeded
+                #
+                # naming neither the sidecar nor the race.
+                #
+                # A restartable init container (Kubernetes >= 1.29; this cluster
+                # is 1.36) starts BEFORE the main container, and the main
+                # container waits for its startupProbe to pass - so the runner
+                # cannot begin a job until BuildKit answers on :1234. Unlike an
+                # ordinary init container it keeps running alongside the runner
+                # rather than exiting.
+                initContainers:
                   - name: buildkitd
+                    restartPolicy: Always
                     image: moby/buildkit:v0.35.0-rootless
                     args:
                       - --addr
                       - tcp://0.0.0.0:1234
                       - --oci-worker-no-process-sandbox
+
+                    # ── The probes must name the TCP address ────────────────
+                    #
+                    # BuildKit's own Kubernetes example passes only
+                    # --oci-worker-no-process-sandbox, so it listens on the
+                    # default unix socket and `buildctl debug workers` finds it
+                    # through BUILDKIT_HOST, which the image sets to
+                    # unix:///run/user/1000/buildkit/buildkitd.sock.
+                    #
+                    # --addr REPLACES that socket rather than adding to it. The
+                    # probe was copied from upstream unchanged, so it kept
+                    # querying a socket this buildkitd no longer serves and
+                    # could never pass - which also removed the one in-cluster
+                    # signal that would have reported the sidecar's health.
+                    startupProbe:
+                      exec:
+                        command: ["buildctl", "--addr", "tcp://localhost:1234", "debug", "workers"]
+                      initialDelaySeconds: 2
+                      periodSeconds: 3
+                      # ~3 minutes. The image is 123 MB and a Karpenter node
+                      # starts cold, so the pull dominates this.
+                      failureThreshold: 60
                     readinessProbe:
                       exec:
-                        command: ["buildctl", "debug", "workers"]
-                      initialDelaySeconds: 5
+                        command: ["buildctl", "--addr", "tcp://localhost:1234", "debug", "workers"]
                       periodSeconds: 30
                     securityContext:
                       seccompProfile:
@@ -198,6 +223,23 @@ spec:
                     volumeMounts:
                       - name: buildkitd
                         mountPath: /home/user/.local/share/buildkit
+
+                containers:
+                  - name: runner
+                    image: ghcr.io/actions/actions-runner:2.338.2
+                    command: ["/home/runner/run.sh"]
+                    env:
+                      # Points docker/build-push-action and buildctl at the
+                      # sidecar below over localhost.
+                      - name: BUILDKIT_HOST
+                        value: tcp://localhost:1234
+                    resources:
+                      requests:
+                        cpu: 500m
+                        memory: 1Gi
+                      limits:
+                        cpu: "2"
+                        memory: 4Gi
 
                 volumes:
                   # emptyDir, so the build cache lives and dies with the
