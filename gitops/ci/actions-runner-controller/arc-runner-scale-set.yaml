@@ -152,28 +152,35 @@ spec:
                 # it uses user namespaces and overlayfs inside the container;
                 # that is a much narrower concession than privileged.
                 #
-                # ── Why initContainers rather than containers ───────────────
+                # ── BuildKit is listed FIRST, deliberately ──────────────────
                 #
-                # It was container #2, behind `runner`. kubelet serialises image
-                # pulls by default, so it pulled the runner image, STARTED the
-                # runner, and only then began pulling BuildKit's 123 MB. The job
-                # was already executing against a sidecar that did not exist
-                # yet, and buildx reported:
+                # kubelet serialises image pulls by default and starts
+                # containers in the order they appear here. With `runner` first,
+                # its image was pulled, the runner STARTED, the job began
+                # executing - and only then did kubelet begin pulling BuildKit's
+                # 123 MB. buildx then reported
                 #
                 #     #1 [internal] waiting for connection
                 #     #1 ERROR: context deadline exceeded
                 #
-                # naming neither the sidecar nor the race.
+                # naming neither the sidecar nor the race. Listing BuildKit
+                # first means its image is pulled and its process started before
+                # the runner container starts, which removes most of that
+                # window at no cost. The "Wait for the BuildKit sidecar" step in
+                # build-images.yml absorbs the remainder.
                 #
-                # A restartable init container (Kubernetes >= 1.29; this cluster
-                # is 1.36) starts BEFORE the main container, and the main
-                # container waits for its startupProbe to pass - so the runner
-                # cannot begin a job until BuildKit answers on :1234. Unlike an
-                # ordinary init container it keeps running alongside the runner
-                # rather than exiting.
-                initContainers:
+                # Making it a native sidecar (an initContainer with
+                # restartPolicy: Always) was tried and REVERTED. It gates the
+                # runner container on the sidecar's startupProbe, which is the
+                # correct shape - but on this chart no runner pod was created at
+                # all, so jobs stopped being picked up entirely. The chart sets
+                # the POD-level restartPolicy to Never for ephemeral runners
+                # (templates/autoscalingrunnerset.yaml) and passes
+                # template.spec.initContainers through verbatim; that
+                # combination was not diagnosed before it blocked CI. Worth
+                # revisiting with the ARC controller logs in hand, not before.
+                containers:
                   - name: buildkitd
-                    restartPolicy: Always
                     image: moby/buildkit:v0.35.0-rootless
                     args:
                       - --addr
@@ -193,17 +200,10 @@ spec:
                     # querying a socket this buildkitd no longer serves and
                     # could never pass - which also removed the one in-cluster
                     # signal that would have reported the sidecar's health.
-                    startupProbe:
-                      exec:
-                        command: ["buildctl", "--addr", "tcp://localhost:1234", "debug", "workers"]
-                      initialDelaySeconds: 2
-                      periodSeconds: 3
-                      # ~3 minutes. The image is 123 MB and a Karpenter node
-                      # starts cold, so the pull dominates this.
-                      failureThreshold: 60
                     readinessProbe:
                       exec:
                         command: ["buildctl", "--addr", "tcp://localhost:1234", "debug", "workers"]
+                      initialDelaySeconds: 5
                       periodSeconds: 30
                     securityContext:
                       seccompProfile:
@@ -224,7 +224,6 @@ spec:
                       - name: buildkitd
                         mountPath: /home/user/.local/share/buildkit
 
-                containers:
                   - name: runner
                     image: ghcr.io/actions/actions-runner:2.338.2
                     command: ["/home/runner/run.sh"]
