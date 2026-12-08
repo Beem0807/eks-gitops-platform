@@ -212,7 +212,6 @@ spec:
                         type: Unconfined
                       runAsUser: 1000
                       runAsGroup: 1000
-                      allowPrivilegeEscalation: false
                     resources:
                       requests:
                         cpu: 500m
