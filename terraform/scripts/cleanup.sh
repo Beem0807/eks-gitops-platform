@@ -26,6 +26,12 @@ REQUIRED_COMMANDS=(
   helm
   git
   seq
+  # Required, not optional. The Route53 sweep has to echo each record back to
+  # the delete call exactly as Route53 returned it - TTL and values for a plain
+  # record, the whole AliasTarget for an alias - and rebuilding that from
+  # `--query ... --output text` means re-quoting TXT values that already contain
+  # quotes and commas. That is how a teardown script deletes the wrong record.
+  jq
 )
 
 for cmd in "${REQUIRED_COMMANDS[@]}"; do
@@ -49,6 +55,7 @@ echo "Reading Terraform outputs..."
 CLUSTER_NAME="$(terraform output -raw cluster_name 2>/dev/null || true)"
 AWS_REGION="$(terraform output -raw region 2>/dev/null || true)"
 VPC_ID="$(terraform output -raw vpc_id 2>/dev/null || true)"
+DOMAIN_NAME="$(terraform output -raw domain_name 2>/dev/null || true)"
 
 # Shared helper: terminate all EC2 instances tagged by Karpenter for this cluster.
 # Called both as a fallback inside cleanup_kubernetes_resources and from
@@ -498,6 +505,39 @@ except Exception:
       echo "  OK: $secret_name removed."
     fi
   done
+
+  # The Route53 sweep runs before `terraform destroy` and its failure path only
+  # prints a warning, so without this a zone left full of dead aliases would be
+  # reported once, 200 lines up, and then overwritten by the destroy output.
+  # Nothing recreates these after the cluster is gone, so anything still owned
+  # by this cluster here was missed rather than re-added.
+  if [[ -n "$DOMAIN_NAME" ]]; then
+    echo "Checking ExternalDNS Route53 records were removed..."
+    local vz_id vz_left
+    vz_id="$(aws route53 list-hosted-zones-by-name \
+      --dns-name "${DOMAIN_NAME}." \
+      --query "HostedZones[?Name=='${DOMAIN_NAME}.' && Config.PrivateZone==\`false\`].Id | [0]" \
+      --output text 2>/dev/null || true)"
+    vz_id="${vz_id##*/}"
+    if [[ -z "$vz_id" || "$vz_id" == "None" ]]; then
+      echo "  OK: no public hosted zone for $DOMAIN_NAME."
+    else
+      vz_left="$(aws route53 list-resource-record-sets \
+        --hosted-zone-id "$vz_id" --output json 2>/dev/null \
+        | jq -r --arg owner "external-dns/owner=${CLUSTER_NAME}" '
+            [ .ResourceRecordSets[]
+              | select(.Type == "TXT")
+              | select([.ResourceRecords[].Value] | join(" ") | contains($owner)) ]
+            | length' 2>/dev/null || echo 0)"
+      if [[ "$vz_left" != "0" ]]; then
+        echo "  WARNING: $vz_left ExternalDNS record(s) for $CLUSTER_NAME remain in $DOMAIN_NAME."
+        echo "    aws route53 list-resource-record-sets --hosted-zone-id $vz_id"
+        issues=$((issues + 1))
+      else
+        echo "  OK: no ExternalDNS records for $CLUSTER_NAME in $DOMAIN_NAME."
+      fi
+    fi
+  fi
 
   echo ""
   if [[ "$issues" -eq 0 ]]; then
@@ -1462,6 +1502,134 @@ print(next((t['Value'] for t in tags if 'velero' in t['Key'].lower()), ''))
   done
 }
 
+# ── ExternalDNS Route53 records ──────────────────────────────────────────────
+#
+# ExternalDNS runs with `policy: sync`, so it deletes its own records when the
+# Ingress that produced them goes away. It never gets the chance here:
+# cleanup_kubernetes_resources force-removes Ingress finalizers and kills
+# ArgoCD and the workloads in one pass, well inside ExternalDNS's reconcile
+# interval, and `terraform destroy` then takes the nodes it was running on.
+#
+# What is left behind is a public hosted zone full of A records aliased to load
+# balancers that no longer exist, plus the TXT ownership records beside them.
+# Terraform does not clean them up because it does not own them - the zone
+# usually predates the cluster - so they survive every teardown and accumulate
+# one set per cluster lifetime.
+#
+# Worth sweeping for more than tidiness. An alias to a deleted ALB is a
+# dangling delegation; and a later cluster that reuses the domain but NOT the
+# cluster name inherits records whose ownership TXT names an owner that will
+# never return, which ExternalDNS will neither adopt nor delete.
+#
+# ── What this deletes, and what proves it is ours ────────────────────────────
+#
+# Only records ExternalDNS itself claims for THIS cluster. It writes an
+# ownership TXT beside every record it manages:
+#
+#   "heritage=external-dns,external-dns/owner=<txtOwnerId>,..."
+#
+# and gitops/networking/external-dns sets txtOwnerId to the cluster name. That
+# owner string is the authorisation: a record is deleted only when an ownership
+# TXT for this cluster sits at exactly that name. Nothing is inferred from the
+# name, no record is matched by pattern, and NS and SOA are excluded outright -
+# so a zone shared with anything else is safe.
+#
+# ExternalDNS writes TXTs in pairs, one at the bare name and one at
+# `cname-<name>`, so the bare-name TXTs give the hostnames to clear and the
+# prefixed ones are deleted alongside as the registry entries they are.
+#
+# ── Why jq ──────────────────────────────────────────────────────────────────
+#
+# A Route53 DELETE has to echo the record back exactly: TTL and values for a
+# plain record, the full AliasTarget for an alias. jq passes the record through
+# untouched, which is why it is in REQUIRED_COMMANDS at the top of this script
+# rather than checked for here.
+cleanup_externaldns_route53_records() {
+  if [[ -z "$CLUSTER_NAME" || -z "$DOMAIN_NAME" ]]; then
+    echo "cluster_name/domain_name not available. Skipping Route53 sweep."
+    return 0
+  fi
+
+  echo "Sweeping ExternalDNS Route53 records for cluster $CLUSTER_NAME..."
+
+  local zone_id
+  zone_id="$(aws route53 list-hosted-zones-by-name \
+    --dns-name "${DOMAIN_NAME}." \
+    --query "HostedZones[?Name=='${DOMAIN_NAME}.' && Config.PrivateZone==\`false\`].Id | [0]" \
+    --output text 2>/dev/null || true)"
+  zone_id="${zone_id##*/}"
+
+  if [[ -z "$zone_id" || "$zone_id" == "None" ]]; then
+    echo "  No public hosted zone for $DOMAIN_NAME - nothing to sweep."
+    return 0
+  fi
+
+  local records batch count
+  records="$(mktemp)"
+  batch="$(mktemp)"
+
+  if ! aws route53 list-resource-record-sets \
+    --hosted-zone-id "$zone_id" --output json > "$records" 2>/dev/null; then
+    echo "  WARNING: could not list records in $zone_id - skipping."
+    rm -f "$records" "$batch"
+    return 0
+  fi
+
+  # $txt:  every ownership TXT for this cluster - both the bare-name one and
+  #        the `cname-<name>` registry companion.
+  # $bare: the hostnames those claim. A name is treated as a companion, and so
+  #        excluded, ONLY when it carries a type prefix AND its stripped form
+  #        is itself an owned TXT. Excluding every prefixed name instead would
+  #        mis-handle a legitimate host like `a-team.platform.<domain>`:
+  #        `^a-` matches, so its A record would be left behind while its
+  #        ownership TXT was deleted - an orphan with nothing left to identify
+  #        it. Verified against a fixture of both shapes.
+  #
+  # The record is bound to $r before the lookups. `($bare | index(.Name))`
+  # reads .Name on the ARRAY, not the record, and jq fails with
+  # "Cannot index array with string \"Name\"".
+  jq --arg owner "external-dns/owner=${CLUSTER_NAME}" '
+    [ .ResourceRecordSets[]
+      | select(.Type == "TXT")
+      | select([.ResourceRecords[].Value] | join(" ") | contains($owner))
+      | .Name ] as $txt
+    | [ $txt[]
+        | . as $n
+        | ($n | test("^(cname|a|aaaa|txt)-")) as $prefixed
+        | ($txt | index($n | sub("^(cname|a|aaaa|txt)-"; ""))) as $companion
+        | select( ($prefixed and $companion != null) | not ) ] as $bare
+    | { Changes: [ .ResourceRecordSets[]
+          | . as $r
+          | select($r.Type != "NS" and $r.Type != "SOA")
+          | select( ($bare | index($r.Name)) != null or ($txt | index($r.Name)) != null )
+          | { Action: "DELETE", ResourceRecordSet: $r } ] }
+  ' "$records" > "$batch"
+
+  count="$(jq '.Changes | length' "$batch")"
+  if [[ "$count" == "0" ]]; then
+    echo "  No ExternalDNS records owned by $CLUSTER_NAME in $DOMAIN_NAME."
+    rm -f "$records" "$batch"
+    return 0
+  fi
+
+  echo "  Deleting $count record(s) owned by $CLUSTER_NAME:"
+  jq -r '.Changes[] | "    " + .ResourceRecordSet.Type + " " + .ResourceRecordSet.Name' "$batch"
+
+  # A change batch takes at most 1000 changes. One Ingress produces three
+  # records, so this needs ~330 Ingresses to overflow, and the API would reject
+  # the batch rather than apply part of it.
+  if aws route53 change-resource-record-sets \
+    --hosted-zone-id "$zone_id" \
+    --change-batch "file://$batch" >/dev/null 2>&1; then
+    echo "  Deleted $count record(s)."
+  else
+    echo "  WARNING: the Route53 delete failed. Records remain in $DOMAIN_NAME:"
+    echo "    aws route53 list-resource-record-sets --hosted-zone-id $zone_id"
+  fi
+
+  rm -f "$records" "$batch"
+}
+
 # FIRST, before anything is scaled down. Crossplane has to be alive and
 # reconciling to delete the AWS resources it owns, and ArgoCD has to be alive
 # to stop re-creating them. cleanup_kubernetes_resources below kills both.
@@ -1471,6 +1639,18 @@ cleanup_kubernetes_resources
 cleanup_karpenter_ec2_instances
 
 cleanup_s3_buckets
+
+# AFTER cleanup_kubernetes_resources, and that ordering is load-bearing in the
+# opposite direction from the sweeps below. ExternalDNS runs `policy: sync`: for
+# as long as it is alive and its Ingress still exists it RE-CREATES any record
+# deleted out from under it, so a sweep that ran earlier would be undone within
+# one reconcile interval. It has to run once ExternalDNS is gone.
+#
+# Before terraform destroy only so nothing resolves to a load balancer that is
+# about to be deleted. Unlike the ENI and ALB sweeps, nothing here blocks the
+# destroy - DNS records hold no VPC resources - so this is the one sweep that is
+# purely about not leaving a mess behind.
+cleanup_externaldns_route53_records
 
 # BEFORE terraform destroy, not after.
 #
