@@ -51,9 +51,10 @@ ID only exists once Crossplane has created it.
    annotations.
 
 1. **GPU quota.** New AWS accounts usually have 0 vCPUs of "Running On-Demand
-   G and VT instances". The LLM platform needs 4 × g6.xlarge = 16 vCPUs; request
-   at least 32 so Karpenter can replace a node while the old one drains. See the
-   LLM repository's `docs/deployment.md`.
+   G and VT instances". The LLM platform serves on 4 × g6.xlarge = 16 vCPUs and
+   needs 32: a rollout with no downtime briefly runs a second TP pair in each
+   GPU pool. With 16 it still serves, but model switches fall back to a
+   recreate. See the LLM repository's `docs/deployment.md`.
 2. **Who may reach the endpoint.** The inference endpoint is a public ALB
    restricted by `inbound-cidrs`, read from the cluster Secret, never
    committed:
