@@ -32,11 +32,12 @@ Prometheus, the ingress controller, or SimpleTimeService from coming up.
 | provider-aws-ecr | `v2.9.0` | `xpkg.upbound.io/upbound/provider-aws-ecr` |
 | provider-aws-sqs | `v2.9.0` | `xpkg.upbound.io/upbound/provider-aws-sqs` |
 | provider-aws-cloudwatchevents | `v2.9.0` | `xpkg.upbound.io/upbound/provider-aws-cloudwatchevents` |
+| provider-aws-efs | `v2.9.0` | `xpkg.upbound.io/upbound/provider-aws-efs` |
 
 The AWS provider is published as a **family**: a shared package owns the
 credential types, and one package per AWS service owns that service's managed
-resources. Installing three service packages rather than a monolithic provider
-is what keeps this to three small controllers instead of one process watching
+resources. Installing per-service packages rather than a monolithic provider
+is what keeps this to a few small controllers instead of one process watching
 every AWS service.
 
 ---
@@ -51,6 +52,7 @@ Each provider pod runs under its own ServiceAccount and gets its own IAM role:
 | `provider-aws-ecr` | `<cluster>-crossplane-ecr` | ECR repositories and lifecycle policies |
 | `provider-aws-sqs` | `<cluster>-crossplane-sqs` | SQS queues and redrive policies |
 | `provider-aws-cloudwatchevents` | `<cluster>-crossplane-events` | EventBridge rules and targets |
+| `provider-aws-efs` | `<cluster>-crossplane-efs` | EFS file systems, mount targets and access points. Mount-target ENIs inside the cluster VPC only; no security group permissions - mount targets attach the Terraform-owned `<cluster>-efs-mount-targets` group |
 | `provider-aws-family` | none | Serves the credential types only; makes no AWS calls |
 
 Roles, policies, and `aws_eks_pod_identity_association` resources are in
@@ -108,17 +110,18 @@ server memory and an informer per type, permanently, for types nothing uses.
 
 The Crossplane Helm chart is therefore installed with
 `provider.defaultActivations: []` - which would otherwise create a `*` policy -
-and the explicit policy activates three groups by wildcard:
+and the explicit policy activates five groups by wildcard:
 
 ```
 *.s3.aws.m.upbound.io
 *.ecr.aws.m.upbound.io
 *.sqs.aws.m.upbound.io
 *.cloudwatchevents.aws.m.upbound.io
+*.efs.aws.m.upbound.io
 ```
 
-Around 80 CRDs instead of 2,100, while still letting consuming projects use any
-resource type within those four services without a platform change.
+Around 90 CRDs instead of 2,100, while still letting consuming projects use any
+resource type within those five services without a platform change.
 
 EventBridge is `cloudwatchevents`, not `eventbridge` - upjet derives API groups
 from Terraform resource names, and an EventBridge rule is

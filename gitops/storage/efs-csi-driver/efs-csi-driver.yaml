@@ -1,0 +1,69 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: aws-efs-csi-driver
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  labels:
+    app.kubernetes.io/part-of: eks-gitops-platform
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/component: storage
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - clusters:
+        selector:
+          matchLabels:
+            argocd.argoproj.io/secret-type: cluster
+  template:
+    metadata:
+      name: 'aws-efs-csi-driver-{{.nameNormalized}}'
+      labels:
+        app.kubernetes.io/part-of: eks-gitops-platform
+        app.kubernetes.io/managed-by: argocd
+        app.kubernetes.io/component: storage
+    spec:
+      project: platform
+      source:
+        repoURL: https://kubernetes-sigs.github.io/aws-efs-csi-driver/
+        chart: aws-efs-csi-driver
+        # Driver v4.0.0.
+        targetRevision: 5.0.0
+        helm:
+          releaseName: aws-efs-csi-driver
+          values: |
+            # Node plugin only - static provisioning.
+            #
+            # The platform owns no EFS file system. Consuming repositories
+            # create their own with Crossplane (provider-aws-efs) and mount them
+            # through a static PersistentVolume whose volumeHandle is the file
+            # system ID. That needs only the node plugin: mounting resolves the
+            # mount target through VPC DNS and makes no AWS API call.
+            #
+            # The controller exists to create EFS access points for dynamically
+            # provisioned claims. Leaving it out means no IRSA role and no
+            # StorageClass to maintain. Enabling dynamic provisioning later is
+            # controller.create=true plus a role with the module's
+            # attach_efs_csi_policy, like terraform/ebs-csi-driver-irsa.tf.
+            controller:
+              create: false
+
+            # The chart's node tolerations are [{operator: Exists}], so the
+            # node plugin runs on every node regardless of taints - the same as
+            # the EBS driver's tolerateAllTaints.
+
+            # A plain resource rather than a Helm hook. ArgoCD maps Helm hooks
+            # onto its own, and a hook-managed CSIDriver would be recreated on
+            # every sync instead of tracked with the rest of the release.
+            useHelmHooksForCSIDriver: false
+      destination:
+        server: '{{.server}}'
+        namespace: kube-system
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - ServerSideApply=true

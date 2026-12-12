@@ -1,10 +1,11 @@
-# Storage - AWS EBS CSI Driver
+# Storage - AWS EBS and EFS CSI Drivers
 
-The `gitops/storage/` directory deploys the EBS CSI Driver via ArgoCD, which enables dynamic EBS volume provisioning for stateful workloads.
+The `gitops/storage/` directory deploys the EBS CSI Driver via ArgoCD, which enables dynamic EBS volume provisioning for stateful workloads, and the EFS CSI Driver's node plugin, which lets pods mount EFS file systems that consuming repositories create.
 
 | File | What it deploys | Sync wave | Namespace |
 |------|----------------|-----------|-----------|
 | `ebs-csi-driver/ebs-csi-driver.yaml` | AWS EBS CSI Driver v2.32.0 - controller + node DaemonSet + `gp3` StorageClass | 1 | `kube-system` |
+| `efs-csi-driver/efs-csi-driver.yaml` | AWS EFS CSI Driver chart 5.0.0 (driver v4.0.0) - node DaemonSet only, no StorageClass | 1 | `kube-system` |
 
 Runs at sync-wave 1 so the StorageClass exists before any stateful workload (Prometheus, Thanos, Alertmanager) attempts to create a PVC.
 
@@ -49,6 +50,47 @@ Verify the driver is running:
 ```bash
 kubectl get pods -n kube-system -l app.kubernetes.io/name=aws-ebs-csi-driver
 kubectl get pods -n kube-system -l app=ebs-csi-node
+```
+
+---
+
+## EFS CSI Driver
+
+| Setting | Value |
+|---------|-------|
+| Chart | `aws-efs-csi-driver` 5.0.0, driver v4.0.0 (from `https://kubernetes-sigs.github.io/aws-efs-csi-driver/`) |
+| Controller | Not deployed (`controller.create: false`) |
+| Node DaemonSet | Chart default tolerations `[{operator: Exists}]` - runs on every node |
+| IRSA | None - mounting makes no AWS API call |
+| StorageClass | None |
+
+The platform owns no EFS file system. A consuming repository creates its own
+with Crossplane (`provider-aws-efs`), attaches the Terraform-owned
+`<cluster>-efs-mount-targets` security group to its mount targets, and mounts it
+through a **static** PersistentVolume:
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""          # so the default gp3 class never claims it
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: fs-0123456789abcdef0
+```
+
+The controller only creates EFS access points for dynamically provisioned
+claims, so static volumes do not need it. Enabling dynamic provisioning later
+means `controller.create: true` and an IRSA role using the IAM module's
+`attach_efs_csi_policy`, like `terraform/ebs-csi-driver-irsa.tf`.
+
+The first consumer is the llm-inference-platform repository's model cache. See
+[optional/llm/README.md](../../optional/llm/README.md).
+
+```bash
+kubectl get pods -n kube-system -l app=efs-csi-node -o wide
+kubectl get csidriver efs.csi.aws.com
 ```
 
 ---

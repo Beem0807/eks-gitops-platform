@@ -22,6 +22,7 @@ spec:
     - https://kubernetes-sigs.github.io/metrics-server/
     # Storage
     - https://kubernetes-sigs.github.io/aws-ebs-csi-driver/
+    - https://kubernetes-sigs.github.io/aws-efs-csi-driver/
     - https://vmware-tanzu.github.io/helm-charts
     # Secrets
     - https://charts.external-secrets.io

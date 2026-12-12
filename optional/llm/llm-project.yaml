@@ -1,0 +1,109 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: llm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: eks-gitops-platform
+    app.kubernetes.io/managed-by: argocd
+    app.kubernetes.io/component: llm
+spec:
+  description: LLM inference (Dynamo + SGLang) from the separate llm-inference-platform repository. Optional - not part of the root app.
+
+  # Explicit allowlist, same policy as the mlops project: a chart source missing
+  # here fails at sync time with "application repo <url> is not permitted in
+  # project 'llm'". Add it here rather than widening to '*'.
+  sourceRepos:
+    - https://github.com/Beem0807/llm-inference-platform.git
+    # For the shared charts/raw and charts/namespaces - see the note in
+    # optional/mlops/mlops-project.yaml on why these two paths are a published
+    # interface.
+    - https://github.com/Beem0807/eks-gitops-platform.git
+
+    # NVIDIA GPU Operator.
+    - https://helm.ngc.nvidia.com/nvidia
+    # Dynamo platform chart (operator + CRDs). A different repository URL from
+    # the one above as far as ArgoCD is concerned - sourceRepos matches the URL
+    # string, not the host.
+    - https://helm.ngc.nvidia.com/nvidia/ai-dynamo
+    # Grove (multinode orchestration) and KAI Scheduler (gang scheduling), as
+    # OCI charts. ArgoCD takes OCI Helm repositories without the oci:// scheme.
+    - ghcr.io/ai-dynamo/grove
+    - ghcr.io/kai-scheduler/kai-scheduler
+
+  destinations:
+    # The app-of-apps syncs ApplicationSets, which live in argocd.
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+
+    # DynamoGraphDeployment, SGLang workers, Mooncake, and the model cache:
+    # its Crossplane S3 bucket and EFS file system, volume claim and copy Job.
+    - server: https://kubernetes.default.svc
+      namespace: llm-serving
+    # Cluster operators this repository installs.
+    - server: https://kubernetes.default.svc
+      namespace: gpu-operator
+    - server: https://kubernetes.default.svc
+      namespace: dynamo-system
+    - server: https://kubernetes.default.svc
+      namespace: kai-scheduler
+    # Dashboards, PodMonitors and PrometheusRules added to the platform's
+    # existing stack - no second Prometheus or Grafana.
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+
+  # Every kind below was read out of `helm template --include-crds` for the
+  # pinned chart versions (see docs/compatibility.md in the consuming repo),
+  # not guessed. Re-render on a chart upgrade: a new cluster-scoped kind fails
+  # the sync with "resource <group>:<kind> is not permitted in project llm".
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    # Dynamo operator and Grove both register admission webhooks.
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    # KAI Scheduler ships four PriorityClasses (build, build-preemptible,
+    # inference, train).
+    - group: scheduling.k8s.io
+      kind: PriorityClass
+
+    # The model cache: a static PersistentVolume pointing at the EFS file
+    # system the consuming repo creates with Crossplane. The EFS CSI driver
+    # that mounts it is platform-owned (gitops/storage/efs-csi-driver).
+    - group: ""
+      kind: PersistentVolume
+
+    # The GPU Operator's single top-level object; every operand DaemonSet is
+    # derived from it.
+    - group: nvidia.com
+      kind: ClusterPolicy
+    # KAI's scheduling queues (its own defaults plus the two the Dynamo chart
+    # creates) and its shard config.
+    - group: scheduling.run.ai
+      kind: Queue
+    - group: kai.scheduler
+      kind: SchedulingShard
+
+    # The GPU node pools are owned by the consuming repository, not by
+    # gitops/auto-scaling/karpenter: an EKS-only cluster must never be able to
+    # launch a GPU instance. The platform's `workload` EC2NodeClass and
+    # NodePool are untouched.
+    - group: karpenter.k8s.aws
+      kind: EC2NodeClass
+    - group: karpenter.sh
+      kind: NodePool
+
+  # A trusted boundary, not a sandbox - ClusterRoleBinding and the webhook kinds
+  # carry the same caveat spelled out in optional/mlops/mlops-project.yaml. The
+  # controls doing real work are the destinations and sourceRepos.
+
+  orphanedResources:
+    warn: true

@@ -749,7 +749,15 @@ cleanup_crossplane_managed_resources() {
   # than by name - the platform's own Applications are left alone because this
   # function runs before the platform teardown.
   echo "  Removing ArgoCD Applications that would re-sync these resources..."
-  for project in mlops; do
+  # project:part-of label pairs. The llm repository's ApplicationSets carry
+  # part-of=llm-inference-platform, not llm-platform, so the label is listed
+  # rather than derived. Its Crossplane resources are an S3 bucket and an EFS
+  # file system with mount targets; the mount targets must be gone before
+  # Terraform can delete the efs-mount-targets security group they attach.
+  local entry project part_of
+  for entry in mlops:mlops-platform llm:llm-inference-platform; do
+    project="${entry%%:*}"
+    part_of="${entry#*:}"
     kubectl delete applications.argoproj.io -n "$ARGOCD_NS" \
       -l "argocd.argoproj.io/instance" \
       --field-selector "spec.project=$project" \
@@ -758,7 +766,7 @@ cleanup_crossplane_managed_resources() {
     # field-selector on spec.project is not supported for ApplicationSets, so
     # these are matched on the label the templates set.
     kubectl delete applicationsets.argoproj.io -n "$ARGOCD_NS" \
-      -l "app.kubernetes.io/part-of=${project}-platform" \
+      -l "app.kubernetes.io/part-of=${part_of}" \
       --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
   done
 

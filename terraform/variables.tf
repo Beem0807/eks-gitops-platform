@@ -225,3 +225,16 @@ variable "mlops_bucket_prefix" {
   type        = string
   default     = "nabeem-fraud-detection-"
 }
+
+variable "llm_bucket_prefix" {
+  description = <<-EOT
+    Name prefix of the S3 buckets the LLM model-cache Job may read.
+
+    The llm-inference-platform repository's Crossplane manifests fix the bucket
+    name (gitops/model-store/model-store-aws.yaml), so the prefix is knowable
+    here although the bucket is created after this role exists. Scoped by name
+    prefix for the reason given on mlops_bucket_prefix.
+  EOT
+  type        = string
+  default     = "nabeem-llm-"
+}

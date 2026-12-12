@@ -212,6 +212,9 @@ VELERO_BUCKET_NAME="$(terraform output -raw velero_bucket_name 2>/dev/null || tr
 TEMPO_BUCKET_NAME="$(terraform output -raw tempo_bucket_name 2>/dev/null || true)"
 MLOPS_PIPELINE_ROLE_ARN="$(terraform output -raw mlops_pipeline_role_arn 2>/dev/null || true)"
 MLOPS_SERVING_ROLE_ARN="$(terraform output -raw mlops_serving_role_arn 2>/dev/null || true)"
+LLM_MODEL_LOADER_ROLE_ARN="$(terraform output -raw llm_model_loader_role_arn 2>/dev/null || true)"
+PRIVATE_SUBNET_IDS="$(terraform output -raw private_subnet_ids 2>/dev/null || true)"
+EFS_MOUNT_TARGET_SECURITY_GROUP_ID="$(terraform output -raw efs_mount_target_security_group_id 2>/dev/null || true)"
 ARC_RUNNER_ROLE_ARN="$(terraform output -raw arc_runner_role_arn 2>/dev/null || true)"
 GITHUB_CONFIG_URL="$(terraform output -raw github_config_url 2>/dev/null || true)"
 
@@ -318,6 +321,9 @@ metadata:
     tempo-bucket-name: "${TEMPO_BUCKET_NAME}"
     mlops-pipeline-role-arn: "${MLOPS_PIPELINE_ROLE_ARN}"
     mlops-serving-role-arn: "${MLOPS_SERVING_ROLE_ARN}"
+    llm-model-loader-role-arn: "${LLM_MODEL_LOADER_ROLE_ARN}"
+    private-subnet-ids: "${PRIVATE_SUBNET_IDS}"
+    efs-mount-target-security-group-id: "${EFS_MOUNT_TARGET_SECURITY_GROUP_ID}"
     arc-runner-role-arn: "${ARC_RUNNER_ROLE_ARN}"
     github-config-url: "${GITHUB_CONFIG_URL}"
 type: Opaque

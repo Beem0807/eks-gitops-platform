@@ -39,8 +39,11 @@
 # that, forceDestroy could still empty the Thanos bucket.
 #
 # The service boundary holds independently of the tags: provider-aws-s3 has no
-# ECR or SQS permissions, and none of the three roles can reach IAM, EC2, or any
-# other service.
+# ECR or SQS permissions, and no role can reach IAM, EC2, or any other service -
+# with one narrow, documented exception: provider-aws-efs may create and delete
+# mount-target network interfaces inside the cluster VPC, because AWS checks
+# those EC2 permissions against the caller of CreateMountTarget. It still
+# cannot create or change a security group (see the provider-aws-efs section).
 
 locals {
   crossplane_namespace = "crossplane-system"
@@ -469,6 +472,204 @@ resource "aws_eks_pod_identity_association" "crossplane_events" {
   namespace       = local.crossplane_namespace
   service_account = "provider-aws-cloudwatchevents"
   role_arn        = aws_iam_role.crossplane_events.arn
+
+  tags = local.common_tags
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# provider-aws-efs
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# EFS file systems and mount targets for consuming repositories - the LLM
+# platform's shared model volume is the first. The security group a mount target
+# attaches is NOT created here: it is Terraform-owned (efs-mount-target-sg.tf),
+# so this role still cannot open a port on the cluster's network.
+#
+# ── The one exception to "no EC2" ───────────────────────────────────────────
+#
+# CreateMountTarget and DeleteMountTarget create and delete an ENI in the
+# caller's name, and AWS checks the EC2 permissions against the CALLER, not the
+# EFS service: the EFS API reference lists ec2:DescribeSubnets,
+# ec2:DescribeNetworkInterfaces, ec2:CreateNetworkInterface and
+# ec2:DeleteNetworkInterface as required for those calls, and
+# ec2:DescribeNetworkInterfaceAttribute / ec2:ModifyNetworkInterfaceAttribute
+# for changing a mount target's security groups. Without them a MountTarget
+# reports AccessDenied while its FileSystem provisions fine.
+#
+# They are scoped to this VPC with the ec2:Vpc condition key, which network
+# interfaces, subnets and security groups all support. The Describe calls do not
+# support resource-level permissions and are read-only.
+#
+# ── Encryption ──────────────────────────────────────────────────────────────
+#
+# Consumers create encrypted file systems with the AWS managed key
+# (aws/elasticfilesystem). EFS creates grants on that key in the caller's name,
+# so the role may create grants - but only when the request comes through EFS
+# (kms:ViaService), never directly.
+
+data "aws_iam_policy_document" "crossplane_efs" {
+  #checkov:skip=CKV_AWS_111: write actions are unconstrained by design - consuming projects name their own file systems. Terraform-owned file systems would be carved out by the explicit Deny statement below.
+  #checkov:skip=CKV_AWS_356: scoped to a single account and region; EFS assigns file system IDs, so no narrower ARN is knowable in advance.
+  statement {
+    sid    = "CrossplaneManageFileSystems"
+    effect = "Allow"
+
+    actions = [
+      "elasticfilesystem:CreateFileSystem",
+      "elasticfilesystem:DeleteFileSystem",
+      "elasticfilesystem:DescribeFileSystems",
+      "elasticfilesystem:UpdateFileSystem",
+      "elasticfilesystem:UpdateFileSystemProtection",
+      "elasticfilesystem:DescribeLifecycleConfiguration",
+      "elasticfilesystem:PutLifecycleConfiguration",
+      "elasticfilesystem:DescribeBackupPolicy",
+      "elasticfilesystem:PutBackupPolicy",
+      "elasticfilesystem:DescribeFileSystemPolicy",
+      "elasticfilesystem:PutFileSystemPolicy",
+      "elasticfilesystem:DeleteFileSystemPolicy",
+      "elasticfilesystem:CreateMountTarget",
+      "elasticfilesystem:DeleteMountTarget",
+      "elasticfilesystem:DescribeMountTargets",
+      "elasticfilesystem:DescribeMountTargetSecurityGroups",
+      "elasticfilesystem:ModifyMountTargetSecurityGroups",
+      "elasticfilesystem:CreateAccessPoint",
+      "elasticfilesystem:DeleteAccessPoint",
+      "elasticfilesystem:DescribeAccessPoints",
+      "elasticfilesystem:DescribeReplicationConfigurations",
+      "elasticfilesystem:ListTagsForResource",
+      "elasticfilesystem:TagResource",
+      "elasticfilesystem:UntagResource"
+    ]
+
+    resources = [
+      "arn:aws:elasticfilesystem:${var.aws_region}:${data.aws_caller_identity.current.account_id}:file-system/*",
+      "arn:aws:elasticfilesystem:${var.aws_region}:${data.aws_caller_identity.current.account_id}:access-point/*"
+    ]
+  }
+
+  # Mount target ENIs - see the header. Confined to the cluster VPC.
+  statement {
+    sid    = "CrossplaneMountTargetNetworkInterfaces"
+    effect = "Allow"
+
+    actions = [
+      "ec2:CreateNetworkInterface",
+      "ec2:DeleteNetworkInterface",
+      "ec2:ModifyNetworkInterfaceAttribute"
+    ]
+
+    resources = [
+      "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:network-interface/*",
+      "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subnet/*",
+      "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:security-group/*"
+    ]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "ec2:Vpc"
+      values   = ["arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:vpc/${module.vpc.vpc_id}"]
+    }
+  }
+
+  statement {
+    sid    = "CrossplaneDescribeMountTargetNetwork"
+    effect = "Allow"
+
+    actions = [
+      "ec2:DescribeSubnets",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeNetworkInterfaceAttribute",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeAvailabilityZones"
+    ]
+
+    resources = ["*"]
+  }
+
+  # Encryption with the AWS managed key, through EFS only.
+  statement {
+    sid    = "CrossplaneEfsManagedKeyGrants"
+    effect = "Allow"
+
+    actions = [
+      "kms:DescribeKey",
+      "kms:CreateGrant"
+    ]
+
+    resources = ["arn:aws:kms:${var.aws_region}:${data.aws_caller_identity.current.account_id}:key/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["elasticfilesystem.${var.aws_region}.amazonaws.com"]
+    }
+  }
+
+  # The first EFS file system in an account creates the EFS service-linked role.
+  statement {
+    sid    = "CrossplaneEfsServiceLinkedRole"
+    effect = "Allow"
+
+    actions = ["iam:CreateServiceLinkedRole"]
+
+    resources = [
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/elasticfilesystem.amazonaws.com/*"
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values   = ["elasticfilesystem.amazonaws.com"]
+    }
+  }
+
+  # No Terraform-created file system exists today. Kept, like the ECR deny, so
+  # protecting one later is a matter of tagging it.
+  statement {
+    sid    = "DenyTerraformOwnedFileSystems"
+    effect = "Deny"
+
+    actions = ["elasticfilesystem:*"]
+
+    resources = [
+      "arn:aws:elasticfilesystem:${var.aws_region}:${data.aws_caller_identity.current.account_id}:file-system/*",
+      "arn:aws:elasticfilesystem:${var.aws_region}:${data.aws_caller_identity.current.account_id}:access-point/*"
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/${local.crossplane_denied_tag_key}"
+      values   = [local.crossplane_denied_tag_value]
+    }
+  }
+}
+
+resource "aws_iam_policy" "crossplane_efs" {
+  name        = "${var.cluster_name}-crossplane-efs"
+  description = "Crossplane provider-aws-efs - manage EFS file systems and mount targets in ${var.aws_region}"
+  policy      = data.aws_iam_policy_document.crossplane_efs.json
+
+  tags = local.common_tags
+}
+
+resource "aws_iam_role" "crossplane_efs" {
+  name               = "${var.cluster_name}-crossplane-efs"
+  description        = "Assumed by the Crossplane provider-aws-efs pod via EKS Pod Identity"
+  assume_role_policy = data.aws_iam_policy_document.crossplane_pod_identity_trust.json
+
+  tags = local.common_tags
+}
+
+resource "aws_iam_role_policy_attachment" "crossplane_efs" {
+  role       = aws_iam_role.crossplane_efs.name
+  policy_arn = aws_iam_policy.crossplane_efs.arn
+}
+
+resource "aws_eks_pod_identity_association" "crossplane_efs" {
+  cluster_name    = module.eks.cluster_name
+  namespace       = local.crossplane_namespace
+  service_account = "provider-aws-efs"
+  role_arn        = aws_iam_role.crossplane_efs.arn
 
   tags = local.common_tags
 }

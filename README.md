@@ -453,8 +453,10 @@ Screenshots captured from a live deployment.
 │   │       └── external-dns.yaml               # ApplicationSet - ExternalDNS for Route53
 │   ├── storage/
 │   │   ├── README.md
-│   │   └── ebs-csi-driver/
-│   │       └── ebs-csi-driver.yaml             # ApplicationSet - AWS EBS CSI Driver (sync-wave 1)
+│   │   ├── ebs-csi-driver/
+│   │   │   └── ebs-csi-driver.yaml             # ApplicationSet - AWS EBS CSI Driver (sync-wave 1)
+│   │   └── efs-csi-driver/
+│   │       └── efs-csi-driver.yaml             # ApplicationSet - AWS EFS CSI Driver, node plugin only (sync-wave 1)
 │   ├── backup/
 │   │   ├── README.md
 │   │   └── velero/

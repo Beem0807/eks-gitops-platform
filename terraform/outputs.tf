@@ -62,3 +62,18 @@ output "github_config_url" {
   description = "GitHub org or repo the platform runner scale set registers with. Empty disables the scale set."
   value       = var.github_config_url
 }
+
+output "llm_model_loader_role_arn" {
+  description = "IRSA role for the LLM model-cache Job (llm-serving/model-loader) - S3 read-only"
+  value       = aws_iam_role.llm_model_loader.arn
+}
+
+output "private_subnet_ids" {
+  description = "Private subnet IDs, comma-separated - for EFS mount targets created by consuming repositories"
+  value       = join(",", module.vpc.private_subnets)
+}
+
+output "efs_mount_target_security_group_id" {
+  description = "Security group allowing NFS from cluster nodes, for consumer-created EFS mount targets"
+  value       = aws_security_group.efs_mount_targets.id
+}
