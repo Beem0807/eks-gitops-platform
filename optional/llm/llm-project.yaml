@@ -47,6 +47,10 @@ spec:
       namespace: dynamo-system
     - server: https://kubernetes.default.svc
       namespace: kai-scheduler
+    # KAI's resource-reservation namespace: its chart puts a ServiceAccount
+    # and RoleBinding in it.
+    - server: https://kubernetes.default.svc
+      namespace: kai-resource-reservation
     # Dashboards, PodMonitors and PrometheusRules added to the platform's
     # existing stack - no second Prometheus or Grafana.
     - server: https://kubernetes.default.svc

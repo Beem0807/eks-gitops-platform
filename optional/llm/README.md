@@ -87,7 +87,7 @@ generated. Those with their own finalizer delete their resources:
 | Removed | Left in place |
 |---------|---------------|
 | Inference graph, Mooncake, ALB and its DNS record | GPU Operator, Dynamo operator, Grove, KAI Scheduler (core nodes) and their CRDs |
-| GPU and CPU NodePools, and therefore their nodes | The four namespaces |
+| GPU and CPU NodePools, and therefore their nodes | The five namespaces |
 | S3 bucket (`forceDestroy`, contents too) | |
 | Dashboard, alert rules | |
 
