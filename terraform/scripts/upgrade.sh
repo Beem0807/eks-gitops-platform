@@ -145,9 +145,19 @@ MLOPS_SERVING_ROLE_ARN="$(terraform output -raw mlops_serving_role_arn 2>/dev/nu
 LLM_MODEL_READER_ROLE_ARN="$(terraform output -raw llm_model_reader_role_arn 2>/dev/null || true)"
 ARC_RUNNER_ROLE_ARN="$(terraform output -raw arc_runner_role_arn 2>/dev/null || true)"
 GITHUB_CONFIG_URL="$(terraform output -raw github_config_url 2>/dev/null || true)"
+ARC_GITHUB_APP_CONFIGURED="$(terraform output -raw arc_github_app_configured 2>/dev/null || echo false)"
+MLOPS_GITHUB_APP_CONFIGURED="$(terraform output -raw mlops_github_app_configured 2>/dev/null || echo false)"
+
+# The two GitHub App secrets exist in Secrets Manager only when their
+# credentials were supplied (actions-runner-controller.tf, mlops-secrets.tf).
+# These labels tell ArgoCD whether they do, so nothing reads a secret that
+# isn't there: the platform's arc-runner-identity and the MLOps ingestion
+# ApplicationSets select on them.
+[[ "$ARC_GITHUB_APP_CONFIGURED" == "true" ]] && ARC_GITHUB_APP_LABEL="enabled" || ARC_GITHUB_APP_LABEL="disabled"
+[[ "$MLOPS_GITHUB_APP_CONFIGURED" == "true" ]] && MLOPS_GITHUB_APP_LABEL="enabled" || MLOPS_GITHUB_APP_LABEL="disabled"
 
 # Gates the platform runner scale set - see the same block in bootstrap.sh.
-if [[ -n "$GITHUB_CONFIG_URL" ]]; then
+if [[ -n "$GITHUB_CONFIG_URL" && "$ARC_GITHUB_APP_LABEL" == "enabled" ]]; then
   GITHUB_RUNNERS_LABEL="enabled"
 else
   GITHUB_RUNNERS_LABEL="disabled"
@@ -172,6 +182,8 @@ metadata:
     region: ${AWS_REGION}
     cloud: aws
     github-runners: "${GITHUB_RUNNERS_LABEL}"
+    arc-github-app: "${ARC_GITHUB_APP_LABEL}"
+    mlops-github-app: "${MLOPS_GITHUB_APP_LABEL}"
   annotations:
     aws-account-id: "${AWS_ACCOUNT_ID}"
     cluster-name: "${CLUSTER_NAME}"

@@ -99,7 +99,7 @@ Four `ExternalSecret` resources are deployed by their respective component apps 
 | `alertmanager-webhook` | `monitoring` | `alertmanager-webhook` | `slackWebhookUrl` → `slack-webhook-url` | `alertmanager-webhook` | `Owner` |
 | `arc-github-app` | `arc-runners` | `arc-github-app` | `githubAppId` → `github_app_id`<br>`githubAppInstallationId` → `github_app_installation_id`<br>`githubAppPrivateKey` → `github_app_private_key` | `arc-github-app` | `Owner` |
 
-The `arc-github-app` ExternalSecret is deployed by `gitops/ci/actions-runner-controller/arc-runner-identity.yaml`, which also creates the `arc-runner` ServiceAccount that holds the runner's ECR IRSA annotation. Its target key names are fixed by the `gha-runner-scale-set` chart and cannot be renamed. All three Terraform variables default to `""`, so on an EKS-only deployment this ExternalSecret syncs three empty values and still reports `SecretSynced` - External Secrets only fails when a referenced property is *absent*, not when it is empty.
+The `arc-github-app` ExternalSecret is deployed by `gitops/ci/actions-runner-controller/arc-runner-identity.yaml`, which also creates the `arc-runner` ServiceAccount that holds the runner's ECR IRSA annotation. Its target key names are fixed by the `gha-runner-scale-set` chart and cannot be renamed. It is deployed only when the cluster Secret carries `arc-github-app=enabled`: Terraform creates the `arc-github-app` Secrets Manager entry only when all three ARC App variables are set, and the scripts set the label from the same condition. An EKS-only deployment has neither.
 
 The ArgoCD secret uses `Merge` + `Retain` (deletion policy) because `argocd-secret` is pre-created by the ArgoCD Helm chart - ESO patches it rather than owning it.
 

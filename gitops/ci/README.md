@@ -49,9 +49,14 @@ selector:
 ```
 
 `bootstrap.sh` and `upgrade.sh` set that label to `enabled` only when
-`github_config_url` is non-empty. With the label absent, the generator produces
-no Application at all — nothing is created, nothing shows Degraded, nothing to
-prune later.
+`github_config_url` is non-empty and the ARC App is configured. With the label
+absent, the generator produces no Application at all — nothing is created,
+nothing shows Degraded, nothing to prune later.
+
+`arc-runner-identity` (the `arc-github-app` ExternalSecret and the `arc-runner`
+ServiceAccount) is gated the same way on `arc-github-app: enabled`, which the
+scripts set when the App's three variables are; only then does Terraform
+create the `arc-github-app` Secrets Manager entry.
 
 This gate is necessary rather than neat. An unconfigured *controller* is
 harmless — it connects to nothing. An unconfigured *scale set* is not: its
@@ -225,8 +230,10 @@ export TF_VAR_github_config_url="https://github.com/Beem0807/mlops-platform"
 bash terraform/scripts/upgrade.sh
 ```
 
-`upgrade.sh` re-applies the cluster Secret — which flips the `github-runners`
-label to `enabled` and makes the scale set appear — and force-annotates every
+`upgrade.sh` creates the `arc-github-app` Secrets Manager entry, re-applies
+the cluster Secret — which flips the `arc-github-app` and `github-runners`
+labels to `enabled` and makes the identity and the scale set appear — and
+force-annotates every
 ExternalSecret so the credential refreshes immediately rather than on the next
 hourly interval.
 
@@ -237,10 +244,8 @@ hourly interval.
 | `github_app_private_key` | `githubAppPrivateKey` | Full PEM including header and footer |
 
 All four variables default to `""`, so an EKS-only deployment applies cleanly
-and `bootstrap.sh` does not require them. The `arc-github-app` Secrets Manager
-entry is created regardless; the ExternalSecret syncs three empty values and
-still reports `SecretSynced`, because External Secrets only fails on an *absent*
-property, not an empty one.
+and `bootstrap.sh` does not require them. Without them there is no
+`arc-github-app` Secrets Manager entry and no ExternalSecret reading one.
 
 ---
 
@@ -264,9 +269,9 @@ cluster-scoped CRDs.
 kubectl get deploy -n arc-systems
 kubectl logs -n arc-systems deploy/arc-gha-rs-controller
 
-# Is the scale set gated off? Check the label the generator selects on.
+# Are the identity and scale set gated off? Check the labels the generators select on.
 kubectl get secret -n argocd -l argocd.argoproj.io/secret-type=cluster \
-  -o jsonpath='{.items[0].metadata.labels.github-runners}{"\n"}'
+  -o jsonpath='{.items[0].metadata.labels.arc-github-app}{" "}{.items[0].metadata.labels.github-runners}{"\n"}'
 
 # Scale set and its listener
 kubectl get autoscalingrunnersets -n arc-runners
@@ -283,7 +288,8 @@ kubectl get sa arc-runner -n arc-runners -o yaml | grep role-arn
 
 | Symptom | Likely cause |
 |---------|--------------|
-| No `arc-runner-scale-set` Application at all | `github-runners` label is not `enabled` — `github_config_url` was empty at bootstrap |
+| No `arc-runner-scale-set` Application at all | `github-runners` label is not `enabled` — `github_config_url` or the App credentials were empty at the last `bootstrap.sh` / `upgrade.sh` |
+| No `arc-runner-identity` Application, no `arc-github-app` Secret | `arc-github-app` label is not `enabled` — the App's three variables were not all set |
 | Chart fails with "No gha-rs-controller deployment found" | `controllerServiceAccount` not set, or the controller's `releaseName` changed |
 | Listener crash-loops with 401/404 | App credentials wrong, or the App is not installed on the org/repo in `github_config_url` |
 | Runners never start, listener healthy | No Karpenter capacity for `app=workload`, or `maxRunners` reached |

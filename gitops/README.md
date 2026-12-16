@@ -283,11 +283,17 @@ ArgoCD advances through sync waves sequentially, waiting for all resources in th
 
 ---
 
-## The one conditional ApplicationSet
+## Conditional ApplicationSets
 
 Every ApplicationSet here uses the same cluster generator selector, so each one
-produces exactly one Application per registered cluster. `arc-runner-scale-set`
-is the single exception - it selects on a second label:
+produces exactly one Application per registered cluster. Two are the exception.
+
+`arc-runner-identity` selects on `arc-github-app: enabled`, which
+`bootstrap.sh` and `upgrade.sh` set only when the ARC GitHub App's credentials
+are configured - the only case in which Terraform creates the `arc-github-app`
+Secrets Manager entry its ExternalSecret reads.
+
+`arc-runner-scale-set` selects on:
 
 ```yaml
 selector:
@@ -297,8 +303,8 @@ selector:
 ```
 
 `bootstrap.sh` and `upgrade.sh` set that label to `enabled` only when
-`github_config_url` is non-empty. Absent the label, the generator produces no
-Application at all.
+`github_config_url` is non-empty and the ARC App is configured. Absent the
+label, the generator produces no Application at all.
 
 The gate exists because an unconfigured ARC *controller* is harmless - it
 connects to nothing - but an unconfigured *scale set* crash-loops its listener

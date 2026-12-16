@@ -15,15 +15,45 @@
 # repository.
 #
 # Like arc-github-app, all three values default to empty so an EKS-only
-# deployment still applies cleanly, and all three keys are always written even
-# when empty - External Secrets fails on an *absent* property but accepts an
-# empty value.
+# deployment still applies cleanly, and the secret exists only when all three
+# are supplied. bootstrap.sh and upgrade.sh write the
+# mlops-github-app=enabled|disabled label on the ArgoCD cluster Secret from
+# mlops_github_app_configured; the MLOps repository gates its ingestion
+# ExternalSecret and ScaledJob on it.
 #
 # recovery_window_in_days = 0 matches the rest of the platform: without it a
 # destroyed secret is only *scheduled* for deletion for 30 days, and the next
 # bootstrap fails because the name is still taken.
 
+locals {
+  # nonsensitive() on the BOOLEAN, not on the key.
+  #
+  # Terraform propagates sensitivity through any expression, so a plain
+  # comparison against the private key would make this sensitive: count could
+  # not use it, and `terraform output -raw` would return nothing useful to
+  # bootstrap.sh. Unwrapping the comparison result exports one bit ("is it
+  # set"), never the key itself.
+  mlops_github_app_configured = (
+    var.mlops_github_app_id != "" &&
+    var.mlops_github_app_installation_id != "" &&
+    nonsensitive(var.mlops_github_app_private_key != "")
+  )
+}
+
+# See the moved blocks in actions-runner-controller.tf.
+moved {
+  from = aws_secretsmanager_secret.mlops_ingestion_github_app
+  to   = aws_secretsmanager_secret.mlops_ingestion_github_app[0]
+}
+
+moved {
+  from = aws_secretsmanager_secret_version.mlops_ingestion_github_app
+  to   = aws_secretsmanager_secret_version.mlops_ingestion_github_app[0]
+}
+
 resource "aws_secretsmanager_secret" "mlops_ingestion_github_app" {
+  count = local.mlops_github_app_configured ? 1 : 0
+
   name                    = "mlops-ingestion-github-app"
   description             = "GitHub App credentials used by the MLOps dataset ingestion worker to push pointer commits"
   recovery_window_in_days = 0
@@ -35,7 +65,9 @@ resource "aws_secretsmanager_secret" "mlops_ingestion_github_app" {
 }
 
 resource "aws_secretsmanager_secret_version" "mlops_ingestion_github_app" {
-  secret_id = aws_secretsmanager_secret.mlops_ingestion_github_app.id
+  count = local.mlops_github_app_configured ? 1 : 0
+
+  secret_id = aws_secretsmanager_secret.mlops_ingestion_github_app[0].id
 
   secret_string = jsonencode({
     githubAppId             = var.mlops_github_app_id
@@ -45,20 +77,12 @@ resource "aws_secretsmanager_secret_version" "mlops_ingestion_github_app" {
 }
 
 output "mlops_ingestion_github_app_secret_name" {
-  description = "Secrets Manager entry the MLOps ingestion ExternalSecret reads"
-  value       = aws_secretsmanager_secret.mlops_ingestion_github_app.name
+  description = "Secrets Manager entry the MLOps ingestion ExternalSecret reads; null when the App is not configured"
+  value       = one(aws_secretsmanager_secret.mlops_ingestion_github_app[*].name)
 }
 
 output "mlops_github_app_configured" {
   description = "Whether the MLOps ingestion GitHub App credentials were supplied"
 
-  # nonsensitive() on the BOOLEAN, not on the key.
-  #
-  # Terraform propagates sensitivity through any expression, so a plain
-  # comparison against the private key makes this output sensitive and
-  # `terraform output -raw` returns nothing useful - which is what bootstrap.sh
-  # needs to read. Unwrapping the comparison result exports one bit ("is it
-  # set"), never the key itself. Marking the whole output sensitive instead
-  # would hide that bit from the script for no gain.
-  value = var.mlops_github_app_id != "" && nonsensitive(var.mlops_github_app_private_key != "")
+  value = local.mlops_github_app_configured
 }

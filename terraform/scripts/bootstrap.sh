@@ -85,12 +85,10 @@ fi
 
 # GitHub App credentials, checked here rather than discovered later.
 #
-# Both Secrets Manager entries are created unconditionally with empty values,
-# so Terraform and the ExternalSecrets succeed either way. The failure only
-# shows up at runtime, and it shows up badly: a runner scale set listener
-# crash-loops against the GitHub API, and the ingestion worker fails its push
-# after already downloading a dataset. Neither error says "you forgot a
-# variable".
+# A Secrets Manager entry is created only when all three of its App's values
+# are set, and what reads it is gated on that. A partial set is a mistake
+# worth stopping for: the App would silently count as not configured, and the
+# runners or ingestion it was meant for would just not appear.
 #
 # So: if the feature is switched on, require its credentials now.
 
@@ -215,18 +213,30 @@ MLOPS_SERVING_ROLE_ARN="$(terraform output -raw mlops_serving_role_arn 2>/dev/nu
 LLM_MODEL_READER_ROLE_ARN="$(terraform output -raw llm_model_reader_role_arn 2>/dev/null || true)"
 ARC_RUNNER_ROLE_ARN="$(terraform output -raw arc_runner_role_arn 2>/dev/null || true)"
 GITHUB_CONFIG_URL="$(terraform output -raw github_config_url 2>/dev/null || true)"
+ARC_GITHUB_APP_CONFIGURED="$(terraform output -raw arc_github_app_configured 2>/dev/null || echo false)"
+MLOPS_GITHUB_APP_CONFIGURED="$(terraform output -raw mlops_github_app_configured 2>/dev/null || echo false)"
+
+# The two GitHub App secrets exist in Secrets Manager only when their
+# credentials were supplied (actions-runner-controller.tf, mlops-secrets.tf).
+# These labels tell ArgoCD whether they do, so nothing reads a secret that
+# isn't there: the platform's arc-runner-identity and the MLOps ingestion
+# ApplicationSets select on them.
+[[ "$ARC_GITHUB_APP_CONFIGURED" == "true" ]] && ARC_GITHUB_APP_LABEL="enabled" || ARC_GITHUB_APP_LABEL="disabled"
+[[ "$MLOPS_GITHUB_APP_CONFIGURED" == "true" ]] && MLOPS_GITHUB_APP_LABEL="enabled" || MLOPS_GITHUB_APP_LABEL="disabled"
 
 # The platform runner scale set is gated on a label rather than deployed
 # unconditionally. A scale set with no GitHub config does not sit idle - its
 # listener crash-loops against the GitHub API - so an EKS-only cluster must not
 # receive one. The ApplicationSet in gitops/ci/ selects on this label, so when
 # it is absent no Application is generated at all.
-if [[ -n "$GITHUB_CONFIG_URL" ]]; then
+# It also needs the App credentials: without them there is no arc-github-app
+# secret for the listener to read.
+if [[ -n "$GITHUB_CONFIG_URL" && "$ARC_GITHUB_APP_LABEL" == "enabled" ]]; then
   GITHUB_RUNNERS_LABEL="enabled"
   echo "github_config_url is set - the platform runner scale set will be deployed."
 else
   GITHUB_RUNNERS_LABEL="disabled"
-  echo "github_config_url is empty - skipping the runner scale set (ARC controller still installs)."
+  echo "github_config_url or the ARC App is not set - skipping the runner scale set (ARC controller still installs)."
 fi
 
 echo "Updating kubeconfig..."
@@ -307,6 +317,8 @@ metadata:
     region: ${AWS_REGION}
     cloud: aws
     github-runners: "${GITHUB_RUNNERS_LABEL}"
+    arc-github-app: "${ARC_GITHUB_APP_LABEL}"
+    mlops-github-app: "${MLOPS_GITHUB_APP_LABEL}"
   annotations:
     aws-account-id: "${AWS_ACCOUNT_ID}"
     cluster-name: "${CLUSTER_NAME}"
@@ -344,13 +356,13 @@ kubectl apply -f "$ROOT_APP"
 # integrations is visible at the end of a run rather than discovered from a
 # crash-looping pod later.
 echo
-echo "Secrets Manager entries (both always created; values may be empty):"
+echo "GitHub App secrets in Secrets Manager (created only when configured):"
 printf '  %-28s %s\n' "arc-github-app" \
-  "$([[ -n "${TF_VAR_github_app_id:-}" ]] && echo "configured" || echo "EMPTY - no CI runners")"
+  "$([[ "$ARC_GITHUB_APP_LABEL" == "enabled" ]] && echo "created" || echo "not created - no CI runners")"
 printf '  %-28s %s\n' "mlops-ingestion-github-app" \
-  "$([[ "$MLOPS_APP_SET" == "1" ]] && echo "configured" || echo "EMPTY - MLOps ingestion cannot push")"
+  "$([[ "$MLOPS_GITHUB_APP_LABEL" == "enabled" ]] && echo "created" || echo "not created - MLOps ingestion not deployed")"
 
-if [[ "$MLOPS_APP_SET" != "1" ]]; then
+if [[ "$MLOPS_GITHUB_APP_LABEL" != "enabled" ]]; then
   echo
   echo "  To enable MLOps dataset ingestion later, set these and re-run"
   echo "  upgrade.sh - no cluster rebuild is needed:"

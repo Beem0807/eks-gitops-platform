@@ -12,10 +12,39 @@
 # and refreshed by the listener, and it is not tied to a human account.
 #
 # All three values default to empty so an EKS-only deployment still applies
-# cleanly. The secret is created either way; the ExternalSecret syncs whatever
-# is in it, and nothing consumes it until a project declares a runner scale set.
+# cleanly. The secret exists only when all three are supplied: an empty one
+# would be a credential-shaped entry that authenticates nothing. bootstrap.sh
+# and upgrade.sh write the arc-github-app=enabled|disabled label on the ArgoCD
+# cluster Secret from arc_github_app_configured, and the ExternalSecret that
+# reads this entry (gitops/ci/actions-runner-controller/arc-runner-identity.yaml)
+# is gated on it.
+
+locals {
+  # nonsensitive() on the boolean only, so it can drive count and an output;
+  # the key itself stays sensitive.
+  arc_github_app_configured = (
+    var.github_app_id != "" &&
+    var.github_app_installation_id != "" &&
+    nonsensitive(var.github_app_private_key != "")
+  )
+}
+
+# Earlier versions created these without count, so state holds them at the
+# bare address. Moving them keeps a configured secret in place; an unconfigured
+# one is then planned for destruction, which is the point.
+moved {
+  from = aws_secretsmanager_secret.arc_github_app
+  to   = aws_secretsmanager_secret.arc_github_app[0]
+}
+
+moved {
+  from = aws_secretsmanager_secret_version.arc_github_app
+  to   = aws_secretsmanager_secret_version.arc_github_app[0]
+}
 
 resource "aws_secretsmanager_secret" "arc_github_app" {
+  count = local.arc_github_app_configured ? 1 : 0
+
   name                    = "arc-github-app"
   description             = "GitHub App credentials used by Actions Runner Controller runner scale sets"
   recovery_window_in_days = 0
@@ -26,20 +55,19 @@ resource "aws_secretsmanager_secret" "arc_github_app" {
 }
 
 resource "aws_secretsmanager_secret_version" "arc_github_app" {
-  secret_id = aws_secretsmanager_secret.arc_github_app.id
+  count = local.arc_github_app_configured ? 1 : 0
 
-  # All three keys must always be present, even when empty.
-  #
-  # External Secrets fails an ExternalSecret when a referenced property is
-  # *absent*, but accepts an empty value - so writing empty strings is what lets
-  # an EKS-only deployment sync this Secret and stay Healthy with no GitHub App
-  # configured. Do not make these conditional the way
-  # argocd_admin_password_plaintext is in secrets-manager.tf: dropping a key
-  # would break arc-github-app-secret with "key githubAppId does not exist in
-  # secret arc-github-app", for a feature the deployment is not even using.
+  secret_id = aws_secretsmanager_secret.arc_github_app[0].id
+
+  # The three key names the ExternalSecret reads.
   secret_string = jsonencode({
     githubAppId             = var.github_app_id
     githubAppInstallationId = var.github_app_installation_id
     githubAppPrivateKey     = var.github_app_private_key
   })
+}
+
+output "arc_github_app_configured" {
+  description = "Whether the ARC GitHub App credentials were supplied, and so whether the arc-github-app secret exists"
+  value       = local.arc_github_app_configured
 }

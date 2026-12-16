@@ -21,9 +21,8 @@ Only steps 1–2. Everything after them is optional and additive.
 An EKS-only deployment needs **no GitHub App at all**. With
 `github_config_url` empty, no runner scale set is created — the ARC controller
 still installs but has nothing to run, which costs one idle Deployment and
-nothing else. Both Secrets Manager entries are created either way with empty
-values, because External Secrets fails on an *absent* property but accepts an
-empty one.
+nothing else. Neither GitHub App Secrets Manager entry is created, and nothing
+that would read one is deployed.
 
 The MLOps platform lives in a separate repository and is opt-in **by
 location**: the root Application syncs `path: gitops` recursively, and the
@@ -52,10 +51,11 @@ bash terraform/scripts/bootstrap.sh
 ```
 
 That is it. No GitHub App, no `github_config_url`. All seven GitHub variables
-default to empty, so the apply is unaffected: the Secrets Manager entries are
-created with empty values, the ARC controller installs, and no runner scale set
-is generated because the ApplicationSet selects on a `github-runners=enabled`
-label that `bootstrap.sh` only sets when `github_config_url` is non-empty.
+default to empty, so the apply is unaffected: no GitHub App Secrets Manager
+entry is created, the ARC controller installs, and the runner identity and
+scale set generate nothing, because their ApplicationSets select on the
+`arc-github-app=enabled` and `github-runners=enabled` labels that `bootstrap.sh`
+sets only when the App and `github_config_url` are configured.
 
 `bootstrap.sh` also prompts for, or generates, the ArgoCD and Grafana admin
 credentials — see [terraform/README.md](../terraform/README.md#bootstrapsh---full-cluster-bring-up).
@@ -90,12 +90,12 @@ once the MLOps platform is enabled.
 ### What happens to the CI ApplicationSets
 
 Three ApplicationSets live under `gitops/ci/`, and they behave differently
-because only one of them is gated:
+because two of them are gated:
 
 | ApplicationSet | Wave | EKS-only outcome |
 |----------------|------|------------------|
 | `actions-runner-controller` | 11 | **Installs.** Ungated, so the controller Deployment runs — idle, watching for scale sets that do not exist. One pod. |
-| `arc-runner-identity` | 5 | **Syncs, Healthy.** Ungated: the `arc-github-app` ExternalSecret pulls the Secrets Manager entry, which Terraform wrote with three **empty** values, plus the `arc-runner` ServiceAccount. |
+| `arc-runner-identity` | 5 | **Generates nothing.** Its cluster generator selects `arc-github-app: enabled`; with no App configured Terraform creates no `arc-github-app` entry and `bootstrap.sh` sets the label to `disabled`, so neither the ExternalSecret nor the `arc-runner` ServiceAccount is deployed. |
 | `arc-runner-scale-set` | 12 | **Generates nothing.** Its cluster generator selects `github-runners: enabled`; `bootstrap.sh` sets the label to `disabled`, so the selector matches no cluster and **zero Applications** are produced. |
 
 Two things are worth knowing about that table.
@@ -105,16 +105,14 @@ There is no error state to chase — `kubectl get applicationset -n argocd`
 shows the object, and `kubectl get applications -n argocd | grep arc-runner-scale-set`
 returns nothing. That is the designed outcome.
 
-**The empty Secret is deliberate, and brittle in a specific way.** External
-Secrets fails an ExternalSecret when a referenced *property* is absent but
-accepts an empty *value*, so `terraform/actions-runner-controller.tf` always
-writes all three keys even when they are blank. Making them conditional would
-break `arc-runner-identity` with `key githubAppId does not exist in secret
-arc-github-app` — on a cluster that is not even using runners. The same
-applies to `mlops-ingestion-github-app`.
+**No empty credential entries.** A GitHub App Secrets Manager entry exists
+only when its App is configured, and everything that reads one is gated on the
+matching label, so an EKS-only cluster has no ExternalSecret pointing at a
+missing entry. The same holds for `mlops-ingestion-github-app` and the MLOps
+ingestion ApplicationSets (`mlops-github-app=enabled`).
 
-The cost of the two that do install is one idle controller pod and an empty
-Secret. The alternative — gating all three — was rejected because the
+The cost of the one that does install is one idle controller pod. Gating the
+controller too was rejected because the
 controller is a platform capability a consuming project may enable later via
 `upgrade.sh`, with no cluster rebuild.
 

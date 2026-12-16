@@ -16,14 +16,25 @@ spec:
   goTemplateOptions: ["missingkey=error"]
   generators:
     - clusters:
+        # Gated on the ARC GitHub App being configured. Terraform creates the
+        # arc-github-app Secrets Manager entry only then
+        # (terraform/actions-runner-controller.tf), and bootstrap.sh /
+        # upgrade.sh write this label from the same condition. Without the
+        # gate the ExternalSecret below would fail against a missing entry.
         selector:
           matchLabels:
             argocd.argoproj.io/secret-type: cluster
+            arc-github-app: enabled
         values:
           arcRunnerRoleArn: '{{index .metadata.annotations "arc-runner-role-arn"}}'
   template:
     metadata:
       name: 'arc-runner-identity-{{.nameNormalized}}'
+      # Removing the label deletes the ExternalSecret and ServiceAccount too,
+      # rather than leaving the ExternalSecret failing against a Secrets
+      # Manager entry Terraform has destroyed.
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
       labels:
         app.kubernetes.io/part-of: eks-gitops-platform
         app.kubernetes.io/managed-by: argocd

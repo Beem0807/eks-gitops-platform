@@ -43,7 +43,7 @@ This directory provisions the AWS infrastructure: a VPC and an EKS cluster. The 
 | Workload IAM | `<cluster>-mlops-pipeline` - IRSA, namespace-wildcard trust on `mlops-system`/`kubeflow`, S3 and SQS read/write scoped by the `Workload=mlops` tag |
 | Serving IAM | `<cluster>-mlops-serving` - IRSA, namespace-wildcard trust on `mlops`, S3 **read-only** scoped by the same tag |
 | CI IAM | `<cluster>-arc-runner` - IRSA for the `arc-runners:arc-runner` ServiceAccount, ECR push and pull |
-| Secrets Manager | `argocd-admin`, `grafana-admin`, `alertmanager-webhook`, `arc-github-app`, `mlops-ingestion-github-app` secrets provisioned by Terraform. All with `recovery_window_in_days = 0`, so a destroy frees the name immediately instead of reserving it for 30 days and breaking the next bootstrap |
+| Secrets Manager | `argocd-admin`, `grafana-admin`, `alertmanager-webhook` secrets provisioned by Terraform, plus `arc-github-app` and `mlops-ingestion-github-app` only when their GitHub App credentials are set. All with `recovery_window_in_days = 0`, so a destroy frees the name immediately instead of reserving it for 30 days and breaking the next bootstrap |
 
 Modules used: [`terraform-aws-modules/eks/aws`](https://registry.terraform.io/modules/terraform-aws-modules/eks/aws/latest), [`terraform-aws-modules/vpc/aws`](https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/latest), and [`terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts`](https://registry.terraform.io/modules/terraform-aws-modules/iam/aws/latest).
 
@@ -186,7 +186,7 @@ Terraform variable - it affects no AWS resource. Those live in
 [gitops/ci/actions-runner-controller/arc-runner-scale-set.yaml](../gitops/ci/actions-runner-controller/arc-runner-scale-set.yaml)
 so they reconcile through ArgoCD rather than requiring a Terraform run.
 
-All seven GitHub variables default to empty, so an EKS-only deployment applies cleanly without them and `bootstrap.sh` does not require them. `github_config_url` additionally acts as the deployment gate: `bootstrap.sh` and `upgrade.sh` set a `github-runners=enabled` label on the ArgoCD cluster Secret only when it is non-empty, and the runner scale set's ApplicationSet selects on that label. The `arc-github-app` Secrets Manager entry is created either way; nothing consumes it until a project declares a runner scale set. See [gitops/ci/README.md](../gitops/ci/README.md) for creating the App.
+All seven GitHub variables default to empty, so an EKS-only deployment applies cleanly without them and `bootstrap.sh` does not require them. `github_config_url` additionally acts as the deployment gate: `bootstrap.sh` and `upgrade.sh` set a `github-runners=enabled` label on the ArgoCD cluster Secret only when it is non-empty, and the runner scale set's ApplicationSet selects on that label. The two GitHub App Secrets Manager entries, `arc-github-app` and `mlops-ingestion-github-app`, are created only when all three of their App's variables are set. The scripts label the cluster Secret `arc-github-app` and `mlops-github-app` (`enabled`/`disabled`) from the `arc_github_app_configured` and `mlops_github_app_configured` outputs, and the ApplicationSets that read the entries select on those labels; `github-runners=enabled` also requires `arc-github-app=enabled`. See [gitops/ci/README.md](../gitops/ci/README.md) for creating the App.
 
 The three `mlops_github_app_*` variables are a **different App**, and must be:
 that one needs `Contents: read and write` on the MLOps repository so the

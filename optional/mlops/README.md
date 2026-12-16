@@ -121,7 +121,7 @@ Three things the MLOps repository consumes but does not create:
 | | Created by | Consumed as |
 |---|---|---|
 | `mlops-pipeline` / `mlops-serving` IAM roles | `terraform/mlops-workload-irsa.tf` | Annotations on the ArgoCD cluster Secret, read by the MLOps ApplicationSets |
-| `mlops-ingestion-github-app` Secrets Manager entry | `terraform/mlops-secrets.tf` | An `ExternalSecret` in `mlops-system` |
+| `mlops-ingestion-github-app` Secrets Manager entry, only when the ingestion App is configured | `terraform/mlops-secrets.tf` | An `ExternalSecret` in `mlops-system`, gated on the cluster Secret's `mlops-github-app=enabled` label |
 | `charts/raw` and `charts/namespaces` | This repository | Helm chart paths referenced at `targetRevision: main` |
 
 That last one is a real coupling: moving or renaming either chart breaks the

@@ -253,9 +253,10 @@ this repository's Terraform and both optional:
 
 A **separate GitHub App** from `arc-github-app`, deliberately: this one can
 write to the MLOps repository's default branch, and no CI runner should hold
-that. All three default to empty, so an EKS-only `apply` is unaffected — the
-Secrets Manager entry is created either way, because External Secrets fails on
-an *absent* property but accepts an empty value.
+that. All three default to empty, so an EKS-only `apply` is unaffected. The
+Secrets Manager entry exists only when all three are set; `bootstrap.sh` and
+`upgrade.sh` then label the ArgoCD cluster Secret `mlops-github-app=enabled`,
+and the MLOps ingestion ApplicationSets select on that label.
 
 `bootstrap.sh` reports which Apps are configured at the end of a run, and
 refuses to proceed if `github_config_url` is set while the ARC App credentials
