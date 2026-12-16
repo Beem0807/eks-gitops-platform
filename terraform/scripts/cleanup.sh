@@ -57,6 +57,30 @@ AWS_REGION="$(terraform output -raw region 2>/dev/null || true)"
 VPC_ID="$(terraform output -raw vpc_id 2>/dev/null || true)"
 DOMAIN_NAME="$(terraform output -raw domain_name 2>/dev/null || true)"
 
+# EBS volume IDs behind this cluster's PersistentVolumes, recorded while the
+# API server is still reachable (cleanup_kubernetes_resources) and deleted after
+# terraform destroy (cleanup_ebs_volumes_and_snapshots).
+#
+# The tag sweep alone misses them. The EBS CSI driver writes
+# kubernetes.io/cluster/<name>=owned only when controller.k8sTagClusterId is
+# set; volumes created before it was set carry only ebs.csi.aws.com/cluster=true,
+# which names no cluster and so cannot be swept by tag. And the gp3
+# StorageClass is reclaimPolicy: Retain, so deleting a PV never deletes its
+# volume. The PV's volumeHandle is the one record that ties a volume to this
+# cluster.
+PV_EBS_VOLUME_IDS=""
+
+_record_pv_ebs_volume_ids() {
+  PV_EBS_VOLUME_IDS="$(kubectl get pv \
+    -o jsonpath='{range .items[?(@.spec.csi.driver=="ebs.csi.aws.com")]}{.spec.csi.volumeHandle}{"\n"}{end}' \
+    2>/dev/null | grep '^vol-' | sort -u | tr '\n' ' ' || true)"
+  if [[ -n "$PV_EBS_VOLUME_IDS" ]]; then
+    echo "EBS volumes behind PersistentVolumes (deleted after terraform destroy): $PV_EBS_VOLUME_IDS"
+  else
+    echo "No EBS-backed PersistentVolumes found."
+  fi
+}
+
 # Shared helper: terminate all EC2 instances tagged by Karpenter for this cluster.
 # Called both as a fallback inside cleanup_kubernetes_resources and from
 # cleanup_karpenter_ec2_instances for the direct AWS-level pass.
@@ -391,6 +415,19 @@ verify_cleanup() {
     --filters "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned" \
     --query "Volumes[].VolumeId" \
     --output text 2>/dev/null || true)"
+  local pv_id pv_state
+  for pv_id in $PV_EBS_VOLUME_IDS; do
+    pv_state="$(aws ec2 describe-volumes \
+      --region "$AWS_REGION" \
+      --volume-ids "$pv_id" \
+      --query "Volumes[0].State" \
+      --output text 2>/dev/null || true)"
+    if [[ -n "$pv_state" && "$pv_state" != "None" && "$pv_state" != "deleted" ]]; then
+      ebs_ids="${ebs_ids:+$ebs_ids }$pv_id"
+    fi
+  done
+  ebs_ids="$(printf '%s\n' $ebs_ids | sort -u | tr '\n' ' ')"
+  ebs_ids="${ebs_ids% }"
   if [[ -n "$ebs_ids" ]]; then
     echo "  WARNING: EBS volumes still present: $ebs_ids"
     issues=$((issues + 1))
@@ -859,6 +896,10 @@ cleanup_kubernetes_resources() {
     echo "WARNING: Kubernetes API server unreachable (cluster may already be deleted). Skipping Kubernetes resource cleanup."
     return 0
   fi
+
+  # Before anything deletes a PV: afterwards nothing records which volumes
+  # were this cluster's.
+  _record_pv_ebs_volume_ids
 
   echo "NUKE MODE: stopping GitOps/controllers..."
 
@@ -1381,13 +1422,33 @@ cleanup_ebs_volumes_and_snapshots() {
 
   echo "Deleting EBS volumes tagged for cluster: $CLUSTER_NAME..."
 
-  VOLUME_IDS="$(aws ec2 describe-volumes \
+  local tagged_ids volume_id state
+  tagged_ids="$(aws ec2 describe-volumes \
     --region "$AWS_REGION" \
     --filters "Name=tag:kubernetes.io/cluster/${CLUSTER_NAME},Values=owned" \
     --query "Volumes[].VolumeId" \
     --output text 2>/dev/null || true)"
 
+  # Tagged volumes plus the ones recorded from PVs; see PV_EBS_VOLUME_IDS.
+  VOLUME_IDS="$(printf '%s\n' $tagged_ids $PV_EBS_VOLUME_IDS | grep '^vol-' | sort -u | tr '\n' ' ')"
+
   for volume_id in $VOLUME_IDS; do
+    state="$(aws ec2 describe-volumes \
+      --region "$AWS_REGION" \
+      --volume-ids "$volume_id" \
+      --query "Volumes[0].State" \
+      --output text 2>/dev/null || true)"
+    case "$state" in
+      ""|None|deleting|deleted)
+        continue ;;
+      in-use)
+        # The instance it was attached to is terminating; delete-volume fails
+        # until the detach completes.
+        echo "Waiting for EBS volume to detach: $volume_id"
+        aws ec2 wait volume-available \
+          --region "$AWS_REGION" \
+          --volume-ids "$volume_id" || true ;;
+    esac
     echo "Deleting EBS volume: $volume_id"
     aws ec2 delete-volume \
       --region "$AWS_REGION" \

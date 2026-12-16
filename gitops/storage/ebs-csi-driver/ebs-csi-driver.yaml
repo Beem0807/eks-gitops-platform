@@ -37,6 +37,11 @@ spec:
           releaseName: aws-ebs-csi-driver
           values: |
             controller:
+              # Tags every volume the driver creates with
+              # kubernetes.io/cluster/<cluster>=owned (and KubernetesCluster),
+              # which terraform/scripts/cleanup.sh sweeps on. Without it the
+              # driver's only cluster tag is ebs.csi.aws.com/cluster=true.
+              k8sTagClusterId: {{ .values.clusterName }}
               serviceAccount:
                 create: true
                 name: ebs-csi-controller-sa

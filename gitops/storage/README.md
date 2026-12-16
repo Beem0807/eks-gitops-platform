@@ -41,6 +41,7 @@ Pod receives mounted volume at the configured mountPath
 | Controller nodes | core nodes (`app=core` nodeSelector + toleration) |
 | Node DaemonSet | `tolerateAllTaints: true` - runs on every node regardless of taints |
 | IRSA | `<cluster-name>-ebs-csi-controller-irsa` |
+| Volume tags | `k8sTagClusterId: <cluster-name>` - every volume carries `kubernetes.io/cluster/<cluster-name>=owned` |
 
 The IRSA role is provisioned by `terraform/ebs-csi-driver-irsa.tf` using the module's built-in `attach_ebs_csi_policy = true` flag, which attaches the AWS-managed `AmazonEBSCSIDriverPolicy`.
 
@@ -66,7 +67,7 @@ A single `gp3` StorageClass is created as the cluster default:
 | Volume binding | `WaitForFirstConsumer` | Volume created in the pod's AZ only after scheduling |
 | Volume expansion | `true` | PVCs can be resized without downtime |
 
-> **Retain policy** means that deleting a PVC leaves the underlying EBS volume in AWS. The `cleanup.sh` script handles deletion of these leftover volumes using the `kubernetes.io/cluster/<cluster>=owned` tag.
+> **Retain policy** means that deleting a PVC leaves the underlying EBS volume in AWS. `cleanup.sh` deletes these volumes after `terraform destroy`: those tagged `kubernetes.io/cluster/<cluster>=owned`, plus every volume named by a PV's `volumeHandle`, recorded before the PVs are removed. The PV record covers volumes created without the cluster tag, which carry only `ebs.csi.aws.com/cluster=true` and so name no cluster.
 
 Verify the StorageClass is set as default:
 
