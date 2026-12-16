@@ -1,23 +1,24 @@
-# IRSA role for the LLM model cache Job (llm-inference-platform repository).
+# IRSA role for the LLM serving pods (llm-inference-platform repository).
 #
 # The model's path into the cluster is:
 #
-#   laptop ── scripts/upload-model.sh ──▶ S3 ── model-cache Job ──▶ EFS ──▶ workers
+#   laptop ── scripts/upload-model.sh ──▶ S3 ──▶ SGLang workers (Run:ai Model Streamer)
+#                                          └───▶ frontend (tokenizer and config only)
 #
 # The upload runs with the operator's own AWS credentials, outside the cluster.
 # Inside the cluster the only AWS identity is this role, and it can only READ:
 # nothing in the cluster can write, overwrite or delete the stored model. The
-# inference pods that sit behind the public ingress hold no AWS identity at all;
-# they read weights from the EFS volume the Job fills.
+# workers stream the weights from S3 straight to GPU memory; the frontend
+# copies the small metadata files it needs to tokenize.
 #
 # ── Why an exact ServiceAccount, unlike the MLOps roles ─────────────────────
 #
 # The mlops roles trust every ServiceAccount in a namespace (StringLike on
 # system:serviceaccount:<ns>:*), so that repository can name its own accounts.
-# Here the namespace is llm-serving, which also runs the public-facing
-# inference pods, and exactly one workload needs S3: the model-cache Job. So
-# the trust is pinned to that one ServiceAccount, and a pod in llm-serving
-# under any other account cannot assume the role even if it is annotated.
+# llm-serving also runs Mooncake, which needs no AWS access, so the trust is
+# pinned to the one ServiceAccount the serving graph runs under. A pod in
+# llm-serving under any other account cannot assume the role even if it is
+# annotated.
 #
 # ── Why a bucket-name prefix, not an ARN ────────────────────────────────────
 #
@@ -26,13 +27,13 @@
 # evaluated unless ABAC is enabled per bucket.
 
 locals {
-  llm_model_loader_namespace       = "llm-serving"
-  llm_model_loader_service_account = "model-loader"
+  llm_model_reader_namespace       = "llm-serving"
+  llm_model_reader_service_account = "model-reader"
 }
 
-data "aws_iam_policy_document" "llm_model_loader_trust" {
+data "aws_iam_policy_document" "llm_model_reader_trust" {
   statement {
-    sid    = "AllowLlmModelLoaderServiceAccount"
+    sid    = "AllowLlmModelReaderServiceAccount"
     effect = "Allow"
 
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -51,18 +52,19 @@ data "aws_iam_policy_document" "llm_model_loader_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_provider_url}:sub"
-      values   = ["system:serviceaccount:${local.llm_model_loader_namespace}:${local.llm_model_loader_service_account}"]
+      values   = ["system:serviceaccount:${local.llm_model_reader_namespace}:${local.llm_model_reader_service_account}"]
     }
   }
 }
 
-data "aws_iam_policy_document" "llm_model_loader" {
+data "aws_iam_policy_document" "llm_model_reader" {
   #checkov:skip=CKV_AWS_356: scoped to buckets under var.llm_bucket_prefix; the trailing wildcard is the object path within them.
 
-  # `aws s3 sync` lists the source prefix, then GETs each object. Read only: no
+  # The streamer lists the model prefix for its safetensors files and GETs them
+  # in ranges; the frontend's `aws s3 sync` lists, then GETs. Read only: no
   # PutObject, no DeleteObject.
   statement {
-    sid    = "LlmModelLoaderReadObjects"
+    sid    = "LlmModelReaderReadObjects"
     effect = "Allow"
 
     actions = ["s3:GetObject"]
@@ -71,7 +73,7 @@ data "aws_iam_policy_document" "llm_model_loader" {
   }
 
   statement {
-    sid    = "LlmModelLoaderListBucket"
+    sid    = "LlmModelReaderListBucket"
     effect = "Allow"
 
     actions = [
@@ -83,23 +85,23 @@ data "aws_iam_policy_document" "llm_model_loader" {
   }
 }
 
-resource "aws_iam_policy" "llm_model_loader" {
-  name        = "${var.cluster_name}-llm-model-loader"
+resource "aws_iam_policy" "llm_model_reader" {
+  name        = "${var.cluster_name}-llm-model-reader"
   description = "Read-only access to LLM model buckets named ${var.llm_bucket_prefix}*"
-  policy      = data.aws_iam_policy_document.llm_model_loader.json
+  policy      = data.aws_iam_policy_document.llm_model_reader.json
 
   tags = local.common_tags
 }
 
-resource "aws_iam_role" "llm_model_loader" {
-  name               = "${var.cluster_name}-llm-model-loader"
-  description        = "Assumed via IRSA by ${local.llm_model_loader_namespace}/${local.llm_model_loader_service_account} only - read-only"
-  assume_role_policy = data.aws_iam_policy_document.llm_model_loader_trust.json
+resource "aws_iam_role" "llm_model_reader" {
+  name               = "${var.cluster_name}-llm-model-reader"
+  description        = "Assumed via IRSA by ${local.llm_model_reader_namespace}/${local.llm_model_reader_service_account} only - read-only"
+  assume_role_policy = data.aws_iam_policy_document.llm_model_reader_trust.json
 
   tags = local.common_tags
 }
 
-resource "aws_iam_role_policy_attachment" "llm_model_loader" {
-  role       = aws_iam_role.llm_model_loader.name
-  policy_arn = aws_iam_policy.llm_model_loader.arn
+resource "aws_iam_role_policy_attachment" "llm_model_reader" {
+  role       = aws_iam_role.llm_model_reader.name
+  policy_arn = aws_iam_policy.llm_model_reader.arn
 }

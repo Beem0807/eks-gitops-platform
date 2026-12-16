@@ -72,10 +72,10 @@ spec:
               # them costs API server memory and an informer per type, forever,
               # for types nothing in this platform uses.
               #
-              # This policy activates the five service groups the platform
+              # This policy activates the four service groups the platform
               # supports, and nothing else. Wildcards are used rather than an
               # explicit list of kinds so that consuming projects can use any
-              # resource type within S3, ECR, SQS, EventBridge and EFS - including the
+              # resource type within S3, ECR, SQS and EventBridge - including the
               # sub-resources such as BucketVersioning and LifecyclePolicy -
               # without a platform change. That is around 70 CRDs rather than
               # 2,100.
@@ -105,9 +105,6 @@ spec:
                     - "*.sqs.aws.m.upbound.io"
                     # EventBridge, for the S3 -> SQS dataset ingestion hop.
                     - "*.cloudwatchevents.aws.m.upbound.io"
-                    # EFS file systems and mount targets, for consumer-owned
-                    # shared volumes (the LLM platform's model cache).
-                    - "*.efs.aws.m.upbound.io"
       destination:
         server: '{{.server}}'
         namespace: crossplane-system

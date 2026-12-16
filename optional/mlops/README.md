@@ -69,15 +69,30 @@ kubectl get applications -n argocd -l app.kubernetes.io/component=mlops
 
 ## Disabling it
 
+Delete the Application first and wait for it to go, then the AppProject. ArgoCD
+needs the project to process the Application's deletion, so
+`kubectl delete -f optional/mlops/` (both at once) can leave it stuck deleting.
+
 ```bash
-kubectl delete -f optional/mlops/
+kubectl delete -f optional/mlops/mlops-platform.yaml   # waits for the cascade
+kubectl delete -f optional/mlops/mlops-project.yaml
 ```
 
-The Application syncs with `prune: true`, so deleting it removes the MLOps
-workloads it created. Deleting the Application does **not** delete AWS resources
-that the MLOps platform provisioned through Crossplane unless the Crossplane
-managed resources are themselves pruned first - check for leftovers before
-assuming the account is clean:
+The root Application carries ArgoCD's resources finalizer, so the delete
+cascades to the MLOps ApplicationSets and the Applications they generated. What
+happens to each one's resources is set by its own finalizer (FINALIZER and KEPT
+in the MLOps repository's `scripts/verify.py`):
+
+| Removed | Left in place |
+|---------|---------------|
+| Drift exporter, fraud-detection InferenceService, ingestion ScaledJob and its Secret, MLflow server, dashboard, alert rules | S3 buckets, ECR, SQS and EventBridge (Crossplane), PostgreSQL and its volume |
+| | KServe and its CRDs and runtimes, cert-manager, Kubeflow Pipelines, the namespaces |
+
+Data that can't be rebuilt stays, and so do the operators. KServe has to be
+running to process the InferenceService's deletion, and a cascade has no order
+between Applications. The kept resources are no longer managed by ArgoCD.
+`terraform/scripts/cleanup.sh` removes all of it when the platform is torn
+down. To see what is left before then:
 
 ```bash
 kubectl get managed

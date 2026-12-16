@@ -38,7 +38,6 @@ The Crossplane AWS providers use **EKS Pod Identity** rather than IRSA, because 
 | `provider-aws-ecr` | `crossplane-system` | ECR repository lifecycle, policies, and image delete, in one region |
 | `provider-aws-sqs` | `crossplane-system` | SQS queue lifecycle and attributes, in one region |
 | `provider-aws-cloudwatchevents` | `crossplane-system` | EventBridge rule and target lifecycle, in one region |
-| `provider-aws-efs` | `crossplane-system` | EFS file system, mount target and access point lifecycle, in one region. The only Crossplane role with any EC2 action: create/delete/modify of mount-target network interfaces, conditioned on `ec2:Vpc` = the cluster VPC, because AWS checks those against the caller of `CreateMountTarget`. No security group create or ingress permission - the NFS security group is Terraform-owned |
 | `provider-aws-family` | `crossplane-system` | None - serves the credential types only and makes no AWS calls |
 
 ---
@@ -182,14 +181,13 @@ only count messages.
 
 ### Crossplane API surface
 
-Crossplane 2.x serves a provider's managed resource CRDs only when a `ManagedResourceActivationPolicy` names them, and this platform activates five API groups out of the roughly 2,100 types the AWS provider family ships:
+Crossplane 2.x serves a provider's managed resource CRDs only when a `ManagedResourceActivationPolicy` names them, and this platform activates four API groups out of the roughly 2,100 types the AWS provider family ships:
 
 ```
 *.s3.aws.m.upbound.io
 *.ecr.aws.m.upbound.io
 *.sqs.aws.m.upbound.io
 *.cloudwatchevents.aws.m.upbound.io
-*.efs.aws.m.upbound.io
 ```
 
 This is a security boundary as well as a resource-consumption decision. A consuming project cannot provision an RDS instance, an EC2 instance, or an IAM role through Crossplane, because those CRDs are not served - the manifest fails with `no matches for kind` before IAM is ever consulted.

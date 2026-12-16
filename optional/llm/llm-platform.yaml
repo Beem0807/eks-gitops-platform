@@ -3,6 +3,13 @@ kind: Application
 metadata:
   name: llm-inference-platform
   namespace: argocd
+  # Makes `kubectl delete -f` cascade: ArgoCD deletes the ApplicationSets,
+  # which deletes the Applications they generated, and each of those with its
+  # own finalizer deletes its resources. Without it the delete only removes
+  # this object, and everything it deployed - GPU NodePools included - keeps
+  # running.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
   labels:
     app.kubernetes.io/part-of: eks-gitops-platform
     app.kubernetes.io/managed-by: argocd

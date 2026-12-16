@@ -3,6 +3,12 @@ kind: Application
 metadata:
   name: mlops-platform
   namespace: argocd
+  # Makes `kubectl delete` cascade to the MLOps ApplicationSets and the
+  # Applications they generated. Each of those decides with its own finalizer
+  # whether its resources go: the workloads do; data, operators and namespaces
+  # stay (FINALIZER / KEPT in the mlops repository's scripts/verify.py).
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
   labels:
     app.kubernetes.io/part-of: eks-gitops-platform
     app.kubernetes.io/managed-by: argocd

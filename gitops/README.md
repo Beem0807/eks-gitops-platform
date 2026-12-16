@@ -123,7 +123,7 @@ gitops/
 | [auto-scaling/README.md](auto-scaling/README.md) | Cluster Autoscaler, Karpenter, NodePool config, metrics-server, HPA |
 | [networking/README.md](networking/README.md) | AWS Load Balancer Controller, ExternalDNS, Ingress annotations |
 | [secrets/README.md](secrets/README.md) | External Secrets Operator, ClusterSecretStore, ExternalSecret mappings, Reloader |
-| [storage/README.md](storage/README.md) | EBS CSI Driver, gp3 StorageClass, EFS CSI Driver (node plugin), PVC inventory |
+| [storage/README.md](storage/README.md) | EBS CSI Driver, gp3 StorageClass, PVC inventory |
 | [backup/README.md](backup/README.md) | Velero, S3 backup location, EBS snapshots, backup and restore commands |
 | [monitoring/README.md](monitoring/README.md) | Prometheus, Grafana, Thanos, Prometheus Adapter, ServiceMonitor |
 | [alerts/README.md](alerts/README.md) | PrometheusRules, Slack setup, testing, silencing, grouping |

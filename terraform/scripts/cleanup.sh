@@ -751,17 +751,32 @@ cleanup_crossplane_managed_resources() {
   echo "  Removing ArgoCD Applications that would re-sync these resources..."
   # project:part-of label pairs. The llm repository's ApplicationSets carry
   # part-of=llm-inference-platform, not llm-platform, so the label is listed
-  # rather than derived. Its Crossplane resources are an S3 bucket and an EFS
-  # file system with mount targets; the mount targets must be gone before
-  # Terraform can delete the efs-mount-targets security group they attach.
-  local entry project part_of
+  # rather than derived. Its Crossplane resource is the model S3 bucket.
+  local entry project part_of apps
   for entry in mlops:mlops-platform llm:llm-inference-platform; do
     project="${entry%%:*}"
     part_of="${entry#*:}"
-    kubectl delete applications.argoproj.io -n "$ARGOCD_NS" \
-      -l "argocd.argoproj.io/instance" \
-      --field-selector "spec.project=$project" \
-      --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+    # Every Application in the project, selected with jq. Two things this
+    # must not rely on:
+    #   - `--field-selector spec.project=...`: Argo CD's CRDs declare no
+    #     selectableFields, so the API server rejects it and nothing is
+    #     deleted.
+    #   - the argocd.argoproj.io/instance label: the projects' root
+    #     app-of-apps (optional/<project>/*-platform.yaml) is applied with
+    #     kubectl and doesn't carry it.
+    # The root matters most. It runs with selfHeal, so while it exists it
+    # re-creates the ApplicationSets deleted below, they regenerate the
+    # Applications, and Crossplane re-creates the buckets this function is
+    # about to wait for.
+    apps="$(kubectl get applications.argoproj.io -n "$ARGOCD_NS" -o json 2>/dev/null \
+      | jq -r --arg p "$project" '.items[] | select(.spec.project == $p) | .metadata.name' 2>/dev/null || true)"
+    if [[ -n "$apps" ]]; then
+      echo "    $project: $(echo "$apps" | wc -l | tr -d ' ') Application(s)"
+      # Word-splitting is intended: one name per argument.
+      # shellcheck disable=SC2086
+      kubectl delete applications.argoproj.io -n "$ARGOCD_NS" $apps \
+        --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+    fi
     # ApplicationSets regenerate Applications, so they go first in practice;
     # field-selector on spec.project is not supported for ApplicationSets, so
     # these are matched on the label the templates set.

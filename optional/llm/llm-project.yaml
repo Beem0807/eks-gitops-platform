@@ -36,8 +36,8 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: argocd
 
-    # DynamoGraphDeployment, SGLang workers, Mooncake, and the model cache:
-    # its Crossplane S3 bucket and EFS file system, volume claim and copy Job.
+    # DynamoGraphDeployment, SGLang workers, Mooncake, and the model's
+    # Crossplane S3 bucket.
     - server: https://kubernetes.default.svc
       namespace: llm-serving
     # Cluster operators this repository installs.
@@ -74,12 +74,6 @@ spec:
     # inference, train).
     - group: scheduling.k8s.io
       kind: PriorityClass
-
-    # The model cache: a static PersistentVolume pointing at the EFS file
-    # system the consuming repo creates with Crossplane. The EFS CSI driver
-    # that mounts it is platform-owned (gitops/storage/efs-csi-driver).
-    - group: ""
-      kind: PersistentVolume
 
     # The GPU Operator's single top-level object; every operand DaemonSet is
     # derived from it.

@@ -223,41 +223,6 @@ spec:
                                   cpu: 500m
                                   memory: 1Gi
 
-              - apiVersion: pkg.crossplane.io/v1beta1
-                kind: DeploymentRuntimeConfig
-                metadata:
-                  name: provider-aws-efs
-                  labels:
-                    app.kubernetes.io/part-of: eks-gitops-platform
-                    app.kubernetes.io/component: crossplane
-                spec:
-                  serviceAccountTemplate:
-                    metadata:
-                      # Bound to <cluster>-crossplane-efs by an EKS Pod Identity
-                      # association. Renaming this breaks AWS auth.
-                      name: provider-aws-efs
-                  deploymentTemplate:
-                    spec:
-                      selector: {}
-                      template:
-                        spec:
-                          nodeSelector:
-                            app: core
-                          tolerations:
-                            - key: app
-                              operator: Equal
-                              value: core
-                              effect: NoSchedule
-                          containers:
-                            - name: package-runtime
-                              resources:
-                                requests:
-                                  cpu: 100m
-                                  memory: 256Mi
-                                limits:
-                                  cpu: 500m
-                                  memory: 1Gi
-
               # ── Providers ───────────────────────────────────────────────────
               # The Upbound AWS provider is published as a family: a shared
               # "family" package owns the ProviderConfig types and credential
@@ -348,24 +313,6 @@ spec:
                     kind: DeploymentRuntimeConfig
                     name: provider-aws-cloudwatchevents
 
-              # EFS. File systems and mount targets for consuming repositories
-              # (the LLM platform's shared model volume). The security group a
-              # mount target attaches is Terraform-owned - see
-              # terraform/efs-mount-target-sg.tf.
-              - apiVersion: pkg.crossplane.io/v1
-                kind: Provider
-                metadata:
-                  name: provider-aws-efs
-                  labels:
-                    app.kubernetes.io/part-of: eks-gitops-platform
-                    app.kubernetes.io/component: crossplane
-                spec:
-                  package: xpkg.upbound.io/upbound/provider-aws-efs:v2.9.0
-                  revisionHistoryLimit: 1
-                  runtimeConfigRef:
-                    apiVersion: pkg.crossplane.io/v1beta1
-                    kind: DeploymentRuntimeConfig
-                    name: provider-aws-efs
       destination:
         server: '{{.server}}'
         namespace: crossplane-system

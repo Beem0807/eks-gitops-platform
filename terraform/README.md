@@ -29,18 +29,17 @@ This directory provisions the AWS infrastructure: a VPC and an EKS cluster. The 
 | KEDA | IAM role + EKS Pod Identity association on `keda:keda-operator`, granting `sqs:GetQueueAttributes` on two named queue ARNs only (`keda.tf`) |
 | IRSA roles | Cluster Autoscaler, AWS Load Balancer Controller, ExternalDNS, External Secrets Operator, EBS CSI Driver controller, Thanos Prometheus sidecar, Thanos Compactor + StoreGateway, Loki, Velero, Tempo |
 | MLOps workload roles | `mlops-pipeline` (S3 read/write + SQS, for `mlops-system` and `kubeflow`) and `mlops-serving` (S3 read plus `PutObject` on `observations/` only, for `mlops`) - both tag-scoped (`mlops-workload-irsa.tf`) |
-| LLM model loader role | `llm-model-loader`: S3 read-only on buckets named `var.llm_bucket_prefix*`, trusted by exactly `llm-serving:model-loader` (`llm-workload-irsa.tf`) |
-| EFS mount-target security group | `<cluster>-efs-mount-targets`: NFS (2049) from the node security group, for EFS mount targets consuming repositories create with Crossplane (`efs-mount-target-sg.tf`) |
+| LLM model reader role | `llm-model-reader`: S3 read-only on buckets named `var.llm_bucket_prefix*`, trusted by exactly `llm-serving:model-reader`, the serving pods' ServiceAccount (`llm-workload-irsa.tf`) |
 | S3 gateway endpoint | On the private and public route tables, so same-region S3 traffic skips the NAT gateway (`modules/vpc`) |
 | ARC runner role | ECR push for the `arc-runners:arc-runner` service account (`arc-runner-irsa.tf`) |
-| Crossplane provider roles | One per AWS service (s3, ecr, sqs, cloudwatchevents, efs), each with an explicit `Deny` on Terraform-owned resources tagged `CrossplaneAccess=deny` (`crossplane.tf`) |
+| Crossplane provider roles | One per AWS service (s3, ecr, sqs, cloudwatchevents), each with an explicit `Deny` on Terraform-owned resources tagged `CrossplaneAccess=deny` (`crossplane.tf`) |
 | Thanos S3 bucket | `<cluster-name>-thanos-metrics-<account-id>-<region>` - versioned, AES256-encrypted, public access blocked |
 | Loki S3 bucket | `<cluster-name>-loki-logs-<account-id>-<region>` - versioned, AES256-encrypted, public access blocked |
 | Velero S3 bucket | `<cluster-name>-velero-backups-<account-id>-<region>` - versioned, AES256-encrypted, public access blocked |
 | Tempo S3 bucket | `<cluster-name>-tempo-traces-<account-id>-<region>` - versioned, AES256-encrypted, public access blocked |
 
 > All four buckets and the Karpenter interruption queue also carry `CrossplaneAccess=deny` (`local.crossplane_denied_tags`). The Crossplane provider IAM policies in `crossplane.tf` carry a matching `Deny` statement, so Crossplane cannot read, modify, or delete them. Adding that tag to a new Terraform-created bucket or queue is all that is needed to protect it - no IAM change.
-| Crossplane IAM | Five roles (`<cluster>-crossplane-s3`, `-ecr`, `-sqs`, `-events`, `-efs`), one policy each, and five EKS Pod Identity associations in `crossplane-system` |
+| Crossplane IAM | Four roles (`<cluster>-crossplane-s3`, `-ecr`, `-sqs`, `-events`), one policy each, and four EKS Pod Identity associations in `crossplane-system` |
 | Workload IAM | `<cluster>-mlops-pipeline` - IRSA, namespace-wildcard trust on `mlops-system`/`kubeflow`, S3 and SQS read/write scoped by the `Workload=mlops` tag |
 | Serving IAM | `<cluster>-mlops-serving` - IRSA, namespace-wildcard trust on `mlops`, S3 **read-only** scoped by the same tag |
 | CI IAM | `<cluster>-arc-runner` - IRSA for the `arc-runners:arc-runner` ServiceAccount, ECR push and pull |
