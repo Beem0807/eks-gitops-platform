@@ -169,9 +169,10 @@ Opt a workload into Reloader watching by adding one of these annotations:
 annotations:
   reloader.stakater.com/auto: "true"
 
-# Roll only when specific resources change
+# Roll only when specific Secrets change
+# (configmap.reloader.stakater.com/reload for ConfigMaps)
 annotations:
-  reloader.stakater.com/reload: "grafana-admin,grafana-config"
+  secret.reloader.stakater.com/reload: "grafana-admin"
 ```
 
 Prometheus and Alertmanager carry the `auto: "true"` annotation so they roll automatically when their credentials (Grafana admin secret, Alertmanager webhook secret) are rotated.

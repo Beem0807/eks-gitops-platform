@@ -289,7 +289,7 @@ Without Reloader, credential rotation is: rotate in Secrets Manager → ESO sync
 
 **Why annotation-based opt-in:**
 
-Reloader is configured with `watchGlobally: true` but only acts on Deployments annotated with `reloader.stakater.com/auto: "true"` or `reloader.stakater.com/reload: "<secret-name>"`. This prevents inadvertent restarts of system components that happen to mount secrets but are not designed for frequent rolling updates. Only workloads that explicitly opt in (Grafana, ArgoCD, Alertmanager) are restarted on secret rotation.
+Reloader is configured with `watchGlobally: true` but only acts on Deployments annotated with `reloader.stakater.com/auto: "true"` or `secret.reloader.stakater.com/reload: "<secret-name>"`. This prevents inadvertent restarts of system components that happen to mount secrets but are not designed for frequent rolling updates. Only workloads that explicitly opt in (Grafana, ArgoCD, Alertmanager) are restarted on secret rotation.
 
 ---
 
